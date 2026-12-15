@@ -1,10 +1,19 @@
 """Run the pinned Rakazo group subscriber on synthetic traffic in a temporary tree."""
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
+from hashlib import sha256
 from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from observations import verify
 
 repo = Path(sys.argv[1]).resolve()
 rev = "4288e398707f98bfbcfbc80370cf66c2c575569a"
@@ -67,6 +76,23 @@ with tempfile.TemporaryDirectory() as directory:
         + helper
         + Path(__file__).with_name("probe_stream.ts").read_text()
     )
+    key = Ed25519PrivateKey.generate()
+    private = root / "fixture.key"
+    private.write_bytes(key.private_bytes_raw())
+    private.chmod(0o600)
+    cfg = {
+        "space": "workspace-1",
+        "subject": "user-1",
+        "group": "group-1",
+        "thread": "thread-1",
+        "startCursor": 7,
+        "key": str(private),
+        "db": str(root / "db"),
+        "public": key.public_key().public_bytes_raw().hex(),
+    }
+    (root / "fixture.json").write_text(json.dumps(cfg))
+    for filename in ("account_feed.mjs", "observations.py", "statements.py"):
+        (root / filename).write_bytes(Path(__file__).with_name(filename).read_bytes())
     subprocess.run(
         [
             root / "node_modules/.bin/vitest",
@@ -76,5 +102,26 @@ with tempfile.TemporaryDirectory() as directory:
         ],
         cwd=root,
         check=True,
-        env={"HOME": directory, "PATH": os.environ["PATH"], "CI": "1", "NO_COLOR": "1"},
+        env={
+            "HOME": directory,
+            "FIXTURE_PYTHON": sys.executable,
+            "PATH": os.environ["PATH"],
+            "CI": "1",
+            "NO_COLOR": "1",
+        },
+    )
+
+    result = verify(
+        cfg,
+        {
+            "messageId": "msg-1",
+            "replyTo": "",
+            "textSha256": sha256(b"both of you?").hexdigest(),
+        },
+        int(time.time()),
+    )
+    assert result["observed"] and not result["executionGranted"]
+    assert b"both of you?" not in (root / "db").read_bytes()
+    print(
+        "PASS group send -> router subscription -> independent collector -> public key verification"
     )

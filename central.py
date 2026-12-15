@@ -152,7 +152,9 @@ def role_server(pins, role, folder, status):
     return server
 
 
-def build(pins, host, auth, folder, status):
+def build(pins, host, auth, folder, status, *, observations=None):
+    if observations is not None:
+        from observations import server
     require(
         set(auth) in ({"rakazo", "t3"}, {"rakazo", "t3", "grok"})
         and len(set(auth.values())) == len(auth)
@@ -160,7 +162,9 @@ def build(pins, host, auth, folder, status):
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
     managers = {
         role: StreamableHTTPSessionManager(
-            role_server(pins, role, folder, status),
+            server(observations)
+            if observations is not None
+            else role_server(pins, role, folder, status),
             stateless=True,
             json_response=True,
             max_request_body_size=16384,
@@ -205,12 +209,25 @@ def build(pins, host, auth, folder, status):
 if __name__ == "__main__":
     os.umask(0o077)
     config = json.loads(Path(sys.argv[1]).read_bytes())
-    pins = project_pins(Path(config["pins"]))
+    if "observations" in config:
+        require("key" not in config["observations"])
+        app = build(
+            None,
+            config["host"],
+            config["auth"],
+            None,
+            None,
+            observations=config["observations"],
+        )
+    else:
+        pins = project_pins(Path(config["pins"]))
 
-    async def status(args):
-        return await signer_call(config["socket"], "status", args)
+        async def status(args):
+            return await signer_call(config["socket"], "status", args)
 
-    app = build(pins, config["host"], config["auth"], Path(config["folder"]), status)
+        app = build(
+            pins, config["host"], config["auth"], Path(config["folder"]), status
+        )
     uvicorn.run(
         app,
         host=config["bind"],
