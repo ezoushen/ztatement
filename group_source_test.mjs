@@ -57,13 +57,20 @@ const db = {
   $queryRaw: async (sql, ...params) => {
     assert.deepEqual(params, ["s", "t", -1, 1, "u", 32]);
     assert.match(sql.join("?"), /authorUserId/);
-    return events.map(({ id, seq }) => ({ id, seq }));
+    return events.map(({ id, seq, type, createdAt, payload }) => ({
+      id,
+      seq,
+      type,
+      createdAt,
+      messageId: payload.messageId,
+    }));
   },
   thread: {
     findMany: async ({ where }) => {
       assert.equal(where.spaceId, "s");
       assert.equal(where.memberUserId, null);
       assert.equal(where.externalConversationId, null);
+      assert.deepEqual(where.group, { spaceId: "s", archivedAt: null });
       return [thread];
     },
   },
@@ -78,8 +85,9 @@ const db = {
     findMany: async ({ where }) => {
       assert.equal(where.threadId, "t");
       assert.equal(where.spaceId, "s");
-      assert.deepEqual(where.id.in, ["create", "clear"]);
-      return events;
+      assert.deepEqual(where.id.in, ["create"]);
+      assert.equal(where.type, "thread.message.created");
+      return [events[0]];
     },
   },
 };
@@ -215,7 +223,9 @@ host.db.$transaction = (op, opts) =>
           if (parts[0].includes("current_setting"))
             return tx.$queryRaw(parts, ...values);
           assert.deepEqual(values, ["s", "t", -1, 0, "u", 32]);
-          return [{ id: "create", seq: 0 }];
+          return [
+            { id: "create", seq: 0, type: events[0].type, messageId: "m" },
+          ];
         },
         event: {
           findMany: async ({ where }) => {

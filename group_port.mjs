@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:net";
 import { dirname, isAbsolute } from "node:path";
 import { chmod, lstat } from "node:fs/promises";
@@ -8,8 +9,12 @@ import { project, tenantSource } from "./group_source.mjs";
 export async function listen(host, path) {
   assert(isAbsolute(path));
   const dir = await lstat(dirname(path));
-  assert(dir.isDirectory() && dir.uid === process.getuid() && !(dir.mode & 0o027));
+  assert(
+    dir.isDirectory() && dir.uid === process.getuid() && !(dir.mode & 0o027),
+  );
   const source = tenantSource(host);
+  // Socket callbacks run outside the host's tenant context.
+  const read = AsyncLocalStorage.bind((request) => project(source, request));
   const server = createServer((socket) => {
     socket.setTimeout(15000, () => socket.destroy());
     socket.on("error", () => socket.destroy());
@@ -26,7 +31,7 @@ export async function listen(host, path) {
       Promise.resolve()
         .then(async () => {
           const q = JSON.parse(input);
-          const output = JSON.stringify(await project(source, q)) + "\n";
+          const output = JSON.stringify(await read(q)) + "\n";
           assert(Buffer.byteLength(output) <= 4 * 1024 * 1024);
           socket.end(output);
         })

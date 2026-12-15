@@ -26,7 +26,16 @@ const db = {
             clearTimeout(stop);
             server.close();
           });
-        return [{ id: "e" + cursor, seq: cursor }];
+        return [
+          {
+            id: "e" + cursor,
+            seq: cursor,
+            type:
+              cursor < 2 ? "thread.message.created" : "thread.message.updated",
+            messageId: cursor === 1 ? "r" : "m",
+            createdAt: new Date(),
+          },
+        ];
       },
       spaceMember: { findFirst: () => ({ spaceId: space, userId: subject }) },
       thread: {

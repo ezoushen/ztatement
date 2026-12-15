@@ -99,6 +99,7 @@ export async function project({ space, subject, read }, q) {
     const threads = await tx.thread.findMany({
       where: {
         spaceId: space,
+        group: { spaceId: space, archivedAt: null },
         memberUserId: null,
         botId: null,
         memberBotId: null,
@@ -133,7 +134,7 @@ export async function project({ space, subject, read }, q) {
     // The host decrypts payloads selected through Prisma. Filter by the linked
     // account row first, leaving deleted rows eligible only for invalidation.
     const page = await tx.$queryRaw`
-      SELECT e.id, e.seq
+      SELECT e.id, e.seq, e.type, e."createdAt", e.payload->>'messageId' AS "messageId"
       FROM events e
       WHERE e."spaceId" = ${space} AND e."threadId" = ${q.thread}
         AND e.seq > ${q.after} AND e.seq <= ${q.through}
@@ -145,33 +146,50 @@ export async function project({ space, subject, read }, q) {
           )))
       ORDER BY e.seq LIMIT ${limit}`;
     if (!page.length) return { events: [], cursor: q.through };
-    const rows = await tx.event.findMany({
-      where: {
-        id: { in: page.map((r) => r.id) },
-        spaceId: space,
-        threadId: q.thread,
-        type: { in: types },
-        seq: { gt: q.after, lte: q.through },
-      },
-      orderBy: { seq: "asc" },
-      take: limit,
-      select: {
-        id: true,
-        threadId: true,
-        spaceId: true,
-        seq: true,
-        type: true,
-        createdAt: true,
-        payload: true,
-      },
+    const creations = page.filter((e) => e.type === created);
+    const opened = creations.length
+      ? await tx.event.findMany({
+          where: {
+            id: { in: creations.map((r) => r.id) },
+            spaceId: space,
+            threadId: q.thread,
+            type: created,
+            seq: { gt: q.after, lte: q.through },
+          },
+          orderBy: { seq: "asc" },
+          take: limit,
+          select: {
+            id: true,
+            threadId: true,
+            spaceId: true,
+            seq: true,
+            type: true,
+            createdAt: true,
+            payload: true,
+          },
+        })
+      : [];
+    assert(opened.length === creations.length);
+    let index = 0;
+    const rows = page.map((e) => {
+      if (e.type !== created) {
+        return {
+          ...e,
+          threadId: q.thread,
+          spaceId: space,
+          payload: { messageId: e.messageId },
+        };
+      }
+      const row = opened[index++];
+      assert(
+        row.id === e.id &&
+          row.seq === e.seq &&
+          row.type === created &&
+          row.payload.messageId === e.messageId,
+      );
+      return row;
     });
-    assert(
-      rows.length === page.length &&
-        rows.every((r, i) => r.id === page[i].id && r.seq === page[i].seq),
-    );
-    const ids = rows
-      .filter((e) => e.type === created)
-      .map((e) => e.payload.messageId);
+    const ids = opened.map((e) => e.payload.messageId);
     assert(ids.every((v) => typeof v === "string" && id.test(v)));
     const own = ids.length
       ? await tx.message.findMany({

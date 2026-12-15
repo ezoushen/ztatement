@@ -1,0 +1,119 @@
+"""Run the pinned Rakazo Prisma client against a disposable, loopback-only PostgreSQL 16."""
+
+import io
+import os
+import secrets
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+repo = Path(sys.argv[1]).resolve()
+here = Path(__file__).resolve().parent
+pin = "4288e398707f98bfbcfbc80370cf66c2c575569a"
+assert sys.flags.optimize == 0
+assert not os.getenv("DOCKER_HOST") and not os.getenv("DOCKER_CONTEXT")
+assert subprocess.check_output(
+    ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+).startswith(b"unix://")
+with tempfile.TemporaryDirectory(dir="/tmp") as d:
+    root = Path(d)
+    db = root / "packages/db"
+    archive = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            repo,
+            "archive",
+            pin,
+            "packages/db/src",
+            "packages/db/prisma",
+            "packages/db/package.json",
+        ]
+    )
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        files.extractall(root, filter="data")
+    (db / "node_modules").symlink_to(
+        repo / "packages/db/node_modules", target_is_directory=True
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "PRISMA_HIDE_UPDATE_MESSAGE": "1",
+        "CHECKPOINT_DISABLE": "1",
+    }
+    subprocess.run(
+        [
+            db / "node_modules/.bin/prisma",
+            "generate",
+            "--schema",
+            "prisma/schema.prisma",
+        ],
+        cwd=db,
+        env=env,
+        check=True,
+    )
+    pw = secrets.token_hex(32)
+    cid = subprocess.check_output(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--pull=never",
+            "--tmpfs",
+            "/var/lib/postgresql/data",
+            "--publish",
+            "127.0.0.1::5432",
+            "-e",
+            "POSTGRES_PASSWORD",
+            "postgres:16.13",
+        ],
+        env=env | {"POSTGRES_PASSWORD": pw},
+        text=True,
+    ).strip()
+    try:
+        addr = subprocess.check_output(
+            ["docker", "port", cid, "5432/tcp"], text=True
+        ).strip()
+        assert addr.startswith("127.0.0.1:") and addr.split(":")[1].isdigit()
+        for _ in range(100):
+            if (
+                subprocess.check_output(
+                    ["docker", "exec", cid, "cat", "/proc/1/comm"]
+                ).strip()
+                == b"postgres"
+            ):
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("isolated PostgreSQL startup failed")
+        (db / "prisma.config.ts").write_text(
+            'import {defineConfig} from "prisma/config"; export default defineConfig({schema:"prisma/schema.prisma", datasource:{url:process.env.DATABASE_URL}});'
+        )
+        subprocess.run(
+            [db / "node_modules/.bin/prisma", "db", "push"],
+            env=env | {"DATABASE_URL": f"postgres://postgres:{pw}@{addr}/postgres"},
+            cwd=db,
+            check=True,
+            timeout=60,
+        )
+        subprocess.run(
+            [
+                repo / "node_modules/.bin/tsx",
+                here / "probe_prisma.mjs",
+                db,
+                addr,
+                sys.executable,
+            ],
+            input=pw.encode(),
+            env=env,
+            cwd=db,
+            check=True,
+            timeout=60,
+        )
+    finally:
+        subprocess.run(
+            ["docker", "rm", "-f", cid], check=True, stdout=subprocess.DEVNULL
+        )
