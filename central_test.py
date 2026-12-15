@@ -274,13 +274,22 @@ async def run(root):
     certificate(root)
     (root / "requests").mkdir()
     trust = ssl.create_default_context(cafile=str(root / "server.pem"))
-    tokens = {role: token_hex(32) for role in ("rakazo", "t3")}
+    tokens = {role: token_hex(32) for role in ("rakazo", "t3", "grok")}
     auth = {role: sha256(value.encode()).hexdigest() for role, value in tokens.items()}
     async with central_fixture(root) as (pins, issue, revoke, status, remote):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             host = "127.0.0.1:" + str(sock.getsockname()[1])
             url = "https://" + host + "/mcp"
+            build(
+                pins, host, {k: v for k, v in auth.items() if k != "grok"}, root, status
+            )
+            try:
+                build(pins, host, auth | {"grok": auth["t3"]}, root, status)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("shared Grok credential")
             app = build(pins, host, auth, root, status)
             async with https(root, app, sock):
                 async with httpx.AsyncClient(verify=trust, trust_env=False) as http:
@@ -288,6 +297,7 @@ async def run(root):
                 async with (
                     client(url, tokens["rakazo"], trust) as r,
                     client(url, tokens["t3"], trust) as t,
+                    client(url, tokens["grok"], trust) as g,
                 ):
                     verify = {"verify_statement", "verify_status"}
                     assert {x.name for x in (await t.list_tools()).tools} == verify
@@ -295,6 +305,8 @@ async def run(root):
                         "request_statement",
                         "request_revocation",
                     }
+                    assert {x.name for x in (await g.list_tools()).tools} == verify
+                    await invoke(g, "request_statement", True)
                     await invoke(t, "request_statement", True)
                     await invoke(r, "request_statement", True, text="untrusted")
                     await invoke(t, "verify_statement", True)
@@ -326,6 +338,18 @@ async def run(root):
                     assert q["active"] is None
                     args = {k: q[k] for k in ("sid", "challenge")}
                     await invoke(r, "verify_status", True, **args)
+                    await invoke(g, "verify_status", True, **args)
+                    await invoke(g, "request_revocation", True, sid=q["sid"])
+                    gq = await invoke(g, "verify_statement")
+                    assert gq["sid"] == q["sid"]
+                    gs = await invoke(
+                        g, "verify_status", sid=gq["sid"], challenge=gq["challenge"]
+                    )
+                    assert (
+                        gs["active"]
+                        and not gs["executionGranted"]
+                        and not gs["humanPresenceProved"]
+                    )
                     result = await invoke(t, "verify_status", **args)
                     assert (
                         result["origin"] == "api-authorized"
@@ -367,7 +391,7 @@ async def run(root):
                         challenge=fresh["challenge"],
                     )
     print(
-        "PASS HTTPS MCP with API-authorized reply: two independent clients, role restrictions, pending review, signed status, challenge isolation, replay, source outage, durable owner revocation"
+        "PASS HTTPS MCP with API-authorized reply: three isolated SDK clients (Rakazo, T3, Grok roles), role restrictions, pending review, signed status, challenge isolation, replay, source outage, durable owner revocation"
     )
 
 

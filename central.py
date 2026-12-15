@@ -153,7 +153,10 @@ def role_server(pins, role, folder, status):
 
 
 def build(pins, host, auth, folder, status):
-    require(set(auth) == {"rakazo", "t3"} and len(set(auth.values())) == 2)
+    require(
+        set(auth) in ({"rakazo", "t3"}, {"rakazo", "t3", "grok"})
+        and len(set(auth.values())) == len(auth)
+    )
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
     managers = {
         role: StreamableHTTPSessionManager(

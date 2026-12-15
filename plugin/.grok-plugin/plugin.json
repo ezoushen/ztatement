@@ -1,0 +1,6 @@
+{
+  "name": "ztatement",
+  "description": "Verify the pinned statement through a separately connected ztatement MCP server.",
+  "version": "0.1.0",
+  "skills": "./skills/"
+}
