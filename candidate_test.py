@@ -13,11 +13,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
+from bridge_test import events
+from committed_source import CommittedSource
 from ct_signer import load_service
 from harness import connect
 from integration import invoke
 from project_verify import project_pins
-from source_adapter import RakazoSource
 from source_test import row
 from statements import check, digest, seal
 
@@ -118,15 +119,22 @@ async def run(root):
         "plan": row("plan", "Verify only", now),
         "msg": row("msg", "Local acceptance", now, "plan"),
     }
-    adapter = RakazoSource(
-        rows.__getitem__,
-        source,
-        pins["issuer"],
-        pins["subject"],
-        "room",
-        pins["audience"],
-    )
-    proof = adapter.proof("msg")
+    snapshot = events(rows.values())
+
+    def bridge(mid):
+        return CommittedSource(
+            lambda *_: snapshot,
+            source,
+            pins["issuer"],
+            "room",
+            "test-example-bot",
+            pins["subject"],
+            pins["audience"],
+            mid,
+        )
+
+    adapter = bridge("msg")
+    proof = adapter.proof()
     body = proof["body"]
     sid = digest(body)
 
@@ -144,10 +152,9 @@ async def run(root):
     async def lookup(reader, writer):
         nonlocal previous
         query = json.loads(await reader.readline())
-        active = any(
-            adapter.current(mid, query["ref"], query["sid"]) for mid in ("msg", "plan")
-        )
-        response = seal(source, "current", query | {"active": active})
+        response = adapter.status(query)
+        if not response["body"]["active"]:
+            response = bridge("plan").status(query)
         if mode == "stale":
             response = previous
         else:
@@ -170,6 +177,27 @@ async def run(root):
         await invoke(s, "sign", True, proof=request(body))
         async with await asyncio.start_unix_server(lookup, settings["current"]):
             await invoke(s, "sign", True, proof=proof)
+            old = {
+                "version": 2,
+                "instruction": {},
+                "approval": {"uv": True},
+                "assertion": "fixture",
+                "seal": "fixture",
+            }
+            await invoke(s, "sign", True, proof={"source": proof, "approval": old})
+            await invoke(
+                s,
+                "sign",
+                True,
+                proof={
+                    "source": proof,
+                    "approval": seal(
+                        owner,
+                        "instruction/seal/v2",
+                        {"sid": sid, "signer": pins["signer"]},
+                    ),
+                },
+            )
             await invoke(
                 s,
                 "sign",
@@ -210,7 +238,7 @@ async def run(root):
             env = await invoke(s, "sign", proof=request(body))
             assert check(signer.public_key(), "statement", env)["sid"] == sid
             assert await invoke(s, "sign", proof=request(body)) == env
-            second = adapter.proof("plan")["body"]
+            second = bridge("plan").proof()["body"]
             await invoke(s, "sign", True, proof=request(second))
             assert previous["body"]["active"] and previous["body"]["sid"] == digest(
                 second
@@ -257,7 +285,7 @@ async def run(root):
         assert not inactive["body"]["active"]
         await invoke(t, "verify_status", True, status=inactive)
     print(
-        "PASS synthetic statement signer + project verifier, socketpair, single SID, scope, approval, fresh source, deletion, tamper, replay, restart, revocation"
+        "PASS synthetic statement signer + project verifier, socketpair, single SID, scope, v2 denied, approval, fresh source, deletion, tamper, replay, restart, revocation"
     )
 
 
