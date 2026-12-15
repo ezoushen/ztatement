@@ -13,6 +13,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from acceptance import account_statement
 from statements import check, digest, require, validate
 
 
@@ -72,6 +73,8 @@ def build(config, fixture=None):
             require(set(signed) == {"sid", "source"})
             body = check(source, "source", signed["source"])
             validate(body)
+            if config["profile"] == "acceptance":
+                account_statement(body)
             require(signed["sid"] == digest(body))
             require(
                 all(
@@ -114,7 +117,8 @@ def build(config, fixture=None):
 async def main():
     path = Path(sys.argv[1])
     config = json.loads(path.read_text())
-    server = build(config, path if config["profile"] == "synthetic" else None)
+    require(config["profile"] == "synthetic")
+    server = build(config, path)
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())
 

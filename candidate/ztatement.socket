@@ -1,0 +1,11 @@
+[Unit]
+Description=Local ztatement acceptance MCP
+
+[Socket]
+ListenStream=/run/ztatement-acceptance.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=ztatement-gateway
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes

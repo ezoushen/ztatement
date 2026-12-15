@@ -1,0 +1,9 @@
+{
+  "projectId": "mcp:00000000-0000-4000-8000-000000000001",
+  "name": "ztatement-acceptance",
+  "server": {
+    "enabled": false,
+    "command": "/Library/Ztatement/acceptance/.venv/bin/python",
+    "args": ["-IB", "/Library/Ztatement/acceptance/project_verify.py", "/Library/Ztatement/trust/acceptance.json"]
+  }
+}

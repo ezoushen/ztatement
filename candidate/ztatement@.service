@@ -1,0 +1,18 @@
+[Unit]
+Description=ztatement single acceptance connection
+PartOf=ztatement.socket
+
+[Service]
+User=ztatement
+Group=ztatement
+ExecStart=/opt/ztatement/acceptance/.venv/bin/python -IB /opt/ztatement/acceptance/ct_signer.py /etc/ztatement/service.json
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ztatement
+RestrictAddressFamilies=AF_UNIX
+RuntimeMaxSec=600
