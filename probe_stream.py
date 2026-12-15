@@ -1,19 +1,71 @@
 """Run the pinned Rakazo group subscriber on synthetic traffic in a temporary tree."""
 
+import asyncio
 import json
 import os
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_hex
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from central import build
+from central_test import certificate, client, https
+from integration import invoke
 from observations import verify
+
+
+async def watcher_check(root, cfg, repo):
+    # Simulate the parsed skill's verification step. Never give the MCP server the signing key.
+    query = json.loads(
+        await asyncio.to_thread(
+            subprocess.check_output,
+            [
+                repo / "node_modules/.bin/tsx",
+                Path(__file__).with_name("probe_watcher.mjs"),
+                repo,
+            ],
+        )
+    )
+    public = {k: v for k, v in cfg.items() if k != "key"}
+    certificate(root)
+    trust = ssl.create_default_context(cafile=str(root / "server.pem"))
+    tokens = {role: token_hex(32) for role in ("rakazo", "t3", "grok")}
+    auth = {r: sha256(t.encode()).hexdigest() for r, t in tokens.items()}
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        host = "127.0.0.1:" + str(sock.getsockname()[1])
+        async with https(
+            root, build(None, host, auth, None, None, observations=public), sock
+        ):
+            for token in tokens.values():
+                async with client("https://" + host + "/mcp", token, trust) as c:
+                    assert [t.name for t in (await c.list_tools()).tools] == [
+                        "verify_observation"
+                    ]
+                    out = await invoke(c, "verify_observation", **query)
+                    assert out["observed"] and out["origin"] == "account-only"
+                    assert (
+                        not out["humanPresenceProved"] and not out["executionGranted"]
+                    )
+                    for change in (
+                        {"messageId": "unknown"},
+                        {"replyTo": "other"},
+                        {"textSha256": "0" * 64},
+                    ):
+                        await invoke(c, "verify_observation", True, **(query | change))
+    print(
+        "PASS cursor-only notice, history lacks author, Grok skill parsed, watcher receipt matched via three HTTPS SDK clients; unknown ID, wrong parent and digest denied"
+    )
+
 
 repo = Path(sys.argv[1]).resolve()
 rev = "4288e398707f98bfbcfbc80370cf66c2c575569a"
@@ -158,3 +210,4 @@ with tempfile.TemporaryDirectory() as directory:
     print(
         "PASS group send -> router subscription -> independent collector -> public key verification"
     )
+    asyncio.run(watcher_check(root, cfg, repo))

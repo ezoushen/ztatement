@@ -137,6 +137,39 @@ try {
     ALTER VIEW receipts OWNER TO projector;
     GRANT SELECT ON receipts TO observer;
   `);
+  // Exercise the same owner filter as a routine's history read, on synthetic rows.
+  const messagesPath = "src/threads/messages.ts";
+  const filePath = resolve(root, "packages/db", messagesPath);
+  const predicate = (s) =>
+    s.split("export function routineReadableSql")[1].split("\n}")[0];
+  assert.equal(
+    predicate(readFileSync(filePath, "utf8")),
+    predicate(source(messagesPath)),
+  );
+  const { routineReadableSql } = await import(filePath);
+  const filter = routineReadableSql("u", "bot");
+  const args = filter.values
+    .map((v) => {
+      assert.match(v, /^[a-zA-Z0-9_-]+$/);
+      return "'" + v + "'";
+    })
+    .join(",");
+  assert.equal(
+    sql(`
+    BEGIN;
+    CREATE TEMP TABLE runs(id text,"userId" text,trigger text);
+    ALTER TABLE messages ADD COLUMN "runId" text;
+    UPDATE messages SET blocks=(SELECT blocks FROM messages WHERE id='m') WHERE id IN ('peer','bot');
+    INSERT INTO messages VALUES ('channel','t','u','user',NULL,'[{"kind":"channel_message"}]',NULL);
+    PREPARE owner_query AS SELECT m.id FROM messages m WHERE m."threadId"='t' AND m.role='user' AND ${filter.text};
+    EXECUTE owner_query(${args});
+    ROLLBACK;
+  `),
+    "m",
+  );
+  console.log(
+    "PASS routine owner SQL: encrypted owner row selected, same-content peer and channel excluded",
+  );
   const read = (query) => sql("SET app.space_id='s'; " + query, "observer");
   assert.equal(read("SELECT * FROM receipts"), "e|m|t|");
   assert.equal(
