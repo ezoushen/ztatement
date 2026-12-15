@@ -1,7 +1,12 @@
 // Isolated feasibility probe. No host mounts, network, real account or application secrets.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  generateKeyPairSync,
+  sign,
+} from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -163,6 +168,38 @@ try {
   console.log(
     "PASS synthetic trusted source can recover exact UTF-8 digest; ciphertext digest does not match",
   );
+  // Only this synthetic source holds the signing key. Flat keys in canonical order.
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const scope = hash(
+    JSON.stringify({
+      collector: "lab",
+      group: "g",
+      space: "s",
+      subject: original.author.id,
+      thread: "t",
+    }),
+  );
+  const body = {
+    created: Math.floor(Date.now() / 1000),
+    messageId: original.messageId,
+    replyTo: original.replyToMessageId ?? "",
+    scope,
+    seq: 1,
+    textSha256: hash(original.blocks[0].text),
+  };
+  const bytes = Buffer.from(
+    "personal-statement/1/rakazo-account-observation-v1\0" +
+      JSON.stringify(body),
+  );
+  const signature = sign(null, bytes, privateKey).toString("hex");
+  const pinHex = Buffer.from(
+    publicKey.export({ format: "jwk" }).x,
+    "base64url",
+  ).toString("hex");
+  execFileSync(".venv/bin/python", ["-IB", "projection_test.py", pinHex], {
+    input: JSON.stringify({ body, signature }),
+    stdio: ["pipe", "inherit", "inherit"],
+  });
   // Plaintext control in this disposable lab only.
   sql(`UPDATE messages SET blocks='${JSON.stringify(blocks)}' WHERE id='m';
        UPDATE events SET payload='${JSON.stringify(payload)}' WHERE id='e';`);
