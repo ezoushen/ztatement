@@ -36,6 +36,13 @@ with tempfile.TemporaryDirectory() as directory:
     for sub in ("node_modules", "apps/api/node_modules", "packages"):
         (root / sub).symlink_to(repo / sub)
     tests = root / "apps/api/src/threads"
+    for name in ("nav-links.ts", "nav-links.test.ts"):
+        (tests / name).write_bytes(
+            subprocess.check_output(
+                ["git", "show", f"{rev}:packages/contracts/src/clients/{name}"],
+                cwd=repo,
+            )
+        )
     original = (tests / "router-threads.test.ts").read_text()
     prefix = original[: original.index('describe("thread answer delivery"')]
     helper = original[
@@ -120,6 +127,7 @@ with tempfile.TemporaryDirectory() as directory:
             root / "node_modules/.bin/vitest",
             "run",
             "apps/api/src/threads/probe.test.ts",
+            "apps/api/src/threads/nav-links.test.ts",
             "apps/api/src/bot-access/probe.test.ts",
             "apps/api/src/bot-access/bot-access.test.ts",
             "apps/api/src/bot-access/api-key-routes.test.ts",

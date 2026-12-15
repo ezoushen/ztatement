@@ -58,6 +58,71 @@
       .rejects.toThrow("Group cursor moved backwards");
     expect(observed).toEqual([7,8]);
   });
+  it("same account sees its own API event, resumes at last seen cursor and stops on expiry", async () => {
+    // The actor is the synthetic sender. No browser, token or session provider.
+    const actor = {
+      userId: "user-1",
+      spaceId: "workspace-1",
+      email: "user@example.invalid",
+      isDeploymentOwner: true,
+    };
+    const groupId = "group-1";
+    const event = await sent("api:05ed60b2-64a6-42e7-82b2-07d7fc693faf");
+    const first = threadStream();
+    const open = (
+      { deps, stillAuthorized }: ReturnType<typeof threadStream>,
+      active = true,
+    ) =>
+      createRouterClient(createRouter(deps), {
+        context: { actor: active ? actor : null, stillAuthorized },
+      });
+    const client = open(first);
+    const stream = await client.threads.subscribe({ groupId, cursor: 7 });
+    first.emit(8, "", { payload: event.payload });
+    const own = (await stream.next()).value;
+    expect(own).toMatchObject({
+      seq: 8,
+      threadId: "thread-1",
+      payload: {
+        author: { id: actor.userId },
+        role: "user",
+        messageId: "msg-1",
+        blocks: [{ kind: "text", text: "both of you?" }],
+      },
+    });
+    await stream.return();
+    const second = threadStream();
+    const resumed = await open(second).threads.subscribe({
+      groupId,
+      cursor: own.seq,
+    });
+    second.emit(9, "", {
+      payload: {
+        ...event.payload,
+        messageId: "msg-2",
+        replyToMessageId: "msg-1",
+      },
+    });
+    expect((await resumed.next()).value).toMatchObject({
+      seq: 9,
+      payload: { author: { id: actor.userId }, replyToMessageId: "msg-1" },
+    });
+    expect(second.deps.events.follow).toHaveBeenCalledWith(
+      "thread-1",
+      8,
+      expect.anything(),
+    );
+    second.stillAuthorized.mockResolvedValue(false);
+    vi.setSystemTime(Date.now() + SESSION_RECHECK_MS);
+    second.emit(10, "after expiry");
+    await expect(resumed.next()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(second.follow.return).toHaveBeenCalled();
+    const expired = threadStream();
+    await expect(
+      open(expired, false).threads.head({ groupId }),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(expired.deps.events.follow).not.toHaveBeenCalled();
+  });
   it("same non-owner actor reaches both active groups in its Space", async()=>{
     const {client,emit,deps}=threadStream();
     for(const i of [1,2]){
