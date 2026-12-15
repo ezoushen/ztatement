@@ -42,7 +42,10 @@ def statement_details(config, signer, source, statement, now):
     )
     require(body["issued"] <= now < body["expires"])
     origin = body["context"]["origin"]
-    require(origin in ("interactive", "account-only"))
+    require(
+        origin in ("interactive", "account-only")
+        or (config["profile"] == "acceptance" and origin == "api-authorized")
+    )
     return signed, body, origin
 
 

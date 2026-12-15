@@ -32,6 +32,7 @@ const message = {
   createdAt: new Date(),
 };
 const event = {
+  seq: 5,
   spaceId: scope.space,
   threadId: scope.thread,
   botId: scope.bot,
@@ -46,9 +47,16 @@ const event = {
 };
 let allowed = true,
   retained = true,
-  edits = false,
+  gap = false, grant = null, edits = false,
   reads = 0;
 const tx = {
+  thread: {
+    async findUnique({where,select}) {
+      assert.deepEqual(where,{id:scope.thread,spaceId:scope.space,groupId:scope.group});
+      assert.deepEqual(select,{nextEventSeq:true});
+      return {nextEventSeq:9};
+    }
+  },
   message: {
     async findFirst({ where, select }) {
       assert.ok([scope.parent, scope.reply].includes(where.id));
@@ -75,11 +83,16 @@ const tx = {
     },
   },
   event: {
+    async count({where}) {
+      assert.deepEqual(where,{threadId:scope.thread,spaceId:scope.space,seq:{gte:5,lt:9}});
+      return gap ? 3 : 4;
+    },
     async findMany({ where, take }) {
       if (where.payload.equals === scope.reply)
         return [
           {
             ...event,
+            seq: 7,
             payload: {
               ...event.payload,
               seq: 1,
@@ -109,7 +122,7 @@ const client = {
 const authorize = async (transaction, request) => {
   assert.equal(transaction, tx);
   assert.deepEqual(request, scope);
-  return { authorized: allowed, historyComplete: retained };
+  return { authorized: allowed, historyComplete: retained, apiGrants: grant ? [grant] : [] };
 };
 const { thread, subject, ...locator } = scope;
 const binding = {
@@ -189,6 +202,24 @@ try {
   assert.equal(result.source.body.context.replyTo, scope.parent);
   assert.equal(result.parent.body.id, scope.parent);
   assert.equal(reads, 4);
+  gap=true;
+  assert.ok((await inspect()).error);
+  gap=false;
+  const nonce=message.clientNonce;
+  message.clientNonce="api:"+nonce;
+  assert.ok((await inspect()).error);
+  grant={scope, messageId:scope.parent, nonce:message.clientNonce, active:true};
+  const api=await inspect({}, "proofs");
+  assert.equal(api.parent.body.context.origin,"api-authorized");
+  assert.equal(api.source.body.context.origin,"account-only");
+  assert.notEqual(api.source.body.context.parentDigest,result.source.body.context.parentDigest);
+  for (const patch of [{active:false},{messageId:scope.reply},{nonce},{scope:{...scope,subject:"other"}}]) {
+    const saved=grant;
+    grant={...saved,...patch};
+    assert.ok((await inspect()).error);
+    grant=saved;
+  }
+  console.log("PASS event continuity and explicit scoped API grant, withdrawal, wrong account, nonce and message");
   console.log(
     "PASS Node host to Python reader: scope, access, lifetime history, edit, parent and direct reply",
   );

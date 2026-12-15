@@ -28,7 +28,10 @@ def validate_pins(pins):
 
 def account_statement(body):
     context = body["context"]
-    require(body["revision"] == 1 and context["origin"] == "account-only")
+    require(
+        body["revision"] == 1
+        and context["origin"] in ("account-only", "api-authorized")
+    )
     if len(context) > 1:
         require(set(context) == {"origin", "replyTo", "parentDigest"})
         require(re.fullmatch("[A-Za-z0-9_:.@/-]{1,192}", context["replyTo"]))

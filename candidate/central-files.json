@@ -1,6 +1,6 @@
 {
   "receiver": [
-    "central.py", "t3_verify.py", "project_verify.py", "owner_portal.py",
+    "ct_signer.py", "signer_mcp.py", "central.py", "t3_verify.py", "project_verify.py", "owner_portal.py",
     "owner_review.py", "review.html", "acceptance.py", "source_relay.py",
     "statements.py", "pyproject.toml", "uv.lock"
   ],

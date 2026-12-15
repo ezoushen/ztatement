@@ -3,7 +3,7 @@
 <title>ztatement 本人確認</title>
 <style nonce="NONCE">body{max-width:46rem;margin:6vh auto;padding:0 1rem;font:17px/1.65 system-ui;color:#162d32;background:#f7faf9}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;border:1px solid #c7dad7;padding:1rem;border-radius:10px;font-size:14px}button{background:#095953;color:white;padding:.8rem 1.2rem;border:0;border-radius:8px;font:inherit}button:disabled{opacity:.5}</style>
 <main><small>ztatement / 本人確認</small><h1 id="title">正在核對請求</h1>
-<p>請核對操作、帳號、收件專案、公鑰及訊息內容。若有不符，請關閉頁面。此流程不授予執行權。</p>
+<p>請核對操作、帳號、收件專案、公鑰及訊息內容。若有不符，請關閉頁面。api-authorized 表示經授權的 API 代發，account-only 僅確認帳號。此流程不授予執行權。</p>
 <pre id="details"></pre><button disabled id="confirm">等待核對</button><p role="status" id="status"></p></main>
 <script nonce="NONCE">
 const ticket=location.hash.slice(1), button=document.querySelector("#confirm"), statusLine=document.querySelector("#status");

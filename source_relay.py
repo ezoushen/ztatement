@@ -93,16 +93,22 @@ async def main(mode, config):
     if mode in ("parent", "proofs"):
         result = await exchange(config, {"op": mode})
         if mode == "parent":
+            origin = result["origin"]
+            require(origin in ("account-only", "api-authorized"))
             require(
                 result
                 == {
                     "matched": True,
-                    "origin": "account-only",
+                    "origin": origin,
                     "executionGranted": False,
                     "humanPresenceProved": False,
                 }
             )
-            print("ACCOUNT_ONLY_MATCH")
+            print(
+                "ACCOUNT_ONLY_MATCH"
+                if origin == "account-only"
+                else "API_AUTHORIZED_MATCH"
+            )
         else:
             require(set(result) == {"source", "parent"})
             await asyncio.to_thread(archive, config["proofs"], result)

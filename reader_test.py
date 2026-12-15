@@ -74,7 +74,8 @@ async def acceptance(root, source, result, call):
         )
         verified = await invoke(t, "verify_status", status=status)
         assert (
-            verified["active"]
+            verified["origin"] == body["context"]["origin"]
+            and verified["active"]
             and not verified["executionGranted"]
             and not verified["humanPresenceProved"]
         )
@@ -185,6 +186,27 @@ async def run(root):
             "active": True
         }
         await acceptance(root, key, result, call)
+        state[1]["message"]["clientNonce"] = "api:" + state[1]["message"]["clientNonce"]
+        await call(proofs, False)
+        state[1]["apiAuthorized"] = True
+        delegated = await call(proofs)
+        delegated_body = check(key.public_key(), "source", delegated["source"])
+        assert delegated_body["context"]["origin"] == "api-authorized"
+        assert (
+            delegated_body["context"]["parentDigest"] == body["context"]["parentDigest"]
+        )
+        api_root = root / "delegated"
+        api_root.mkdir()
+        await acceptance(api_root, key, delegated, call)
+        state[1].pop("apiAuthorized")
+        withdrawn = query | {"sid": digest(delegated_body)}
+        assert check(
+            key.public_key(), "current", await call(withdrawn)
+        ) == withdrawn | {"active": False}
+        state = deepcopy(original)
+        print(
+            "PASS authorized API reply with separate owner UV, signer, verifier and withdrawn authorization"
+        )
         replay = True
         await call(parent, False)
         replay = False

@@ -48,7 +48,9 @@ def _account_body(row, issuer, subject, conversation, audience):
     )
     require(row["botId"] is None)
     nonce = row["clientNonce"]
-    require(nonce is None or (type(nonce) is str and not nonce.startswith("api:")))
+    api = row.get("apiAuthorized", False)
+    require(type(api) is bool and (nonce is None or type(nonce) is str))
+    require(api == bool(nonce and nonce.startswith("api:")))
     require(row["original"] is True and row["deleted"] is False)
     body = {
         "issuer": issuer,
@@ -57,7 +59,7 @@ def _account_body(row, issuer, subject, conversation, audience):
         "id": row["id"],
         "revision": 1,
         "text": row["text"],
-        "context": {"origin": "account-only"},
+        "context": {"origin": "api-authorized" if api else "account-only"},
         "audience": audience,
         "issued": row["createdAt"],
         "expires": row["createdAt"] + 300,

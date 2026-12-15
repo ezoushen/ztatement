@@ -98,6 +98,7 @@ export function createProvider(pins, client, authorize) {
         spaceId: true,
         threadId: true,
         botId: true,
+        seq: true,
         type: true,
         payload: true,
       },
@@ -124,6 +125,32 @@ export function createProvider(pins, client, authorize) {
           throw new Error("Denied");
         const records = [await read(tx, parent, null)];
         if (mode === "reply") records.push(await read(tx, reply, parent));
+        // Event.seq is unique per thread and allocated from nextEventSeq.
+        // Count metadata only, without fetching unrelated event payloads.
+        const start = records[0].history[0].seq;
+        const head = await tx.thread.findUnique({
+          where: { id: thread, spaceId: space, groupId: group },
+          select: { nextEventSeq: true },
+        });
+        const end = head?.nextEventSeq;
+        if (!Number.isSafeInteger(start) || start < 0 ||
+            !Number.isSafeInteger(end) || end <= start ||
+            (records.length === 2 && !(Number.isSafeInteger(records[1].history[0].seq) &&
+              records[1].history[0].seq > start && records[1].history[0].seq < end)))
+          throw new Error("Invalid event range");
+        const count = await tx.event.count({
+          where: { threadId: thread, spaceId: space, seq: { gte: start, lt: end } },
+        });
+        if (count !== end - start) throw new Error("Event gap");
+        for (const record of records) {
+          const { id, clientNonce } = record.message;
+          if (!clientNonce?.startsWith("api:")) continue;
+          const expected = { scope, messageId: id, nonce: clientNonce, active: true };
+          if (!Array.isArray(access.apiGrants) ||
+              !access.apiGrants.some((grant) => isDeepStrictEqual(grant, expected)))
+            throw new Error("No matching API delegation");
+          record.apiAuthorized = true;
+        }
         return { challenge, records };
       },
       { isolationLevel: "RepeatableRead", timeout: 1100, maxWait: 150 },

@@ -45,7 +45,7 @@ def rehearse(base):
         assert hashes == {n: sha256((root / n).read_bytes()).hexdigest() for n in names}
         installs[target] = hashes
         modules = (
-            "central, owner_portal, source_relay"
+            "central, owner_portal, source_relay, ct_signer"
             if host == "receiver"
             else "source_relay, source_reader"
         )

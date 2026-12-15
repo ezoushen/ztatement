@@ -99,10 +99,10 @@ def handle(config, query):
         parent if inspect else reply,
     )
     if inspect:
-        bridge.messages().body(parent)
+        inspected = bridge.messages().body(parent)
         return {
             "matched": True,
-            "origin": "account-only",
+            "origin": inspected["context"]["origin"],
             "humanPresenceProved": False,
             "executionGranted": False,
         }

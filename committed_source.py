@@ -18,19 +18,32 @@ def project_snapshot(records, mid):
         (created,) = entry["history"]
         require(created["type"] == "thread.message.created")
         require(row["id"] not in snapshot)
+        require("apiAuthorized" not in row)
         nonce = row["clientNonce"]
+        api = entry.get("apiAuthorized", False)
+        require(
+            type(api) is bool
+            and isinstance(nonce, str)
+            and nonce.startswith("api:") == api
+        )
         require(
             isinstance(nonce, str)
             and re.fullmatch(
                 r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
-                nonce,
+                nonce.removeprefix("api:"),
             )
         )
         stamp = row["createdAt"]
         require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", stamp))
         seconds = int(datetime.fromisoformat(stamp).timestamp())
         snapshot[row["id"]] = (
-            row | {"createdAt": seconds, "original": True, "deleted": False},
+            row
+            | {
+                "apiAuthorized": api,
+                "createdAt": seconds,
+                "original": True,
+                "deleted": False,
+            },
             [created],
         )
     parent = snapshot[mid][0]["replyToMessageId"]

@@ -148,6 +148,8 @@ async def central_fixture(root):
         },
     )
     fixture = fixture_records(records)
+    fixture[1]["apiAuthorized"] = True
+    fixture[1]["message"]["clientNonce"] = "api:" + fixture[1]["message"]["clientNonce"]
 
     async def host(reader, writer):
         q = json.loads(await reader.readline())
@@ -326,7 +328,8 @@ async def run(root):
                     await invoke(r, "verify_status", True, **args)
                     result = await invoke(t, "verify_status", **args)
                     assert (
-                        result["active"] is True
+                        result["origin"] == "api-authorized"
+                        and result["active"] is True
                         and not result["executionGranted"]
                         and not result["humanPresenceProved"]
                     )
@@ -364,7 +367,7 @@ async def run(root):
                         challenge=fresh["challenge"],
                     )
     print(
-        "PASS HTTPS MCP: two independent clients, role restrictions, pending review, signed status, challenge isolation, replay, source outage, durable owner revocation"
+        "PASS HTTPS MCP with API-authorized reply: two independent clients, role restrictions, pending review, signed status, challenge isolation, replay, source outage, durable owner revocation"
     )
 
 
