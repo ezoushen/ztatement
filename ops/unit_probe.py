@@ -8,6 +8,7 @@ import re
 import secrets
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -81,10 +82,11 @@ def check(role, rev, manifest):
         }
         if role == "source":
             (root / "observer.key").write_bytes(private.private_bytes_raw())
-            feed.bind("\0" + name)
-            feed.settimeout(12)
+            path = root / "feed.sock"
+            feed.bind(str(path))
+            feed.settimeout(19)
             feed.listen()
-            cfg["feed"] = {"socket": "\0" + name, "uid": 0}
+            cfg["feed"] = {"socket": str(path), "uid": 0}
             cfg["store"]["activatedAt"] = int(time.time()) - 1
             cfg["tls"]["host"] = "127.0.0.1"
         else:
@@ -158,10 +160,29 @@ def check(role, rev, manifest):
         ) as service:
             try:
                 if role == "source":
+                    state = Path("/run", name)
+                    for _ in range(100):
+                        if state.is_dir() and state.stat().st_gid != 0:
+                            break
+                        assert service.poll() is None
+                        time.sleep(0.02)
+                    uid, gid = state.stat().st_uid, state.stat().st_gid
+                    assert uid not in (0, 65534) and gid not in (0, 65534)
+                    os.chown(path, 0, gid)
+                    path.chmod(0o660)
+                    os.chown(root, 0, gid)
+                    root.chmod(0o750)
                     with feed.accept()[0] as client:
                         client.settimeout(2)
+                        peer = client.getsockopt(
+                            socket.SOL_SOCKET, socket.SO_PEERCRED, 12
+                        )
+                        assert struct.unpack("3i", peer)[1:] == (uid, gid)
                         assert json.loads(client.recv(512)) == {"op": "groups"}
                         client.sendall(b"[]\n")
+                    print(
+                        "PASS private 0750 directory and 0660 socket, dynamic client UID and GID verified"
+                    )
                 else:
                     ctx = ssl.create_default_context(cafile=str(root / "local.pem"))
                     for _ in range(120):
@@ -181,6 +202,9 @@ def check(role, rev, manifest):
                         raise RuntimeError("listener not ready")
                 assert service.poll() is None
             finally:
+                if role == "source":
+                    root.chmod(0o700)
+                    path.unlink()
                 if service.poll() is None:
                     subprocess.run(
                         ["systemctl", "stop", name + ".service"],

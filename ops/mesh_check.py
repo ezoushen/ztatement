@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import socket
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -81,11 +82,18 @@ def check(role, addr, root):
         cfg = {
             "store": store,
             "tls": tls,
-            "mcp": {"auth": config["auth"], "port": 18444, "group": "g", "thread": "t"},
+            "mcp": {"auth": config["auth"], "port": 8443, "group": "g", "thread": "t"},
         }
         asyncio.run(receiver(cfg))
     else:
         tls["host"] = config["host"]
+        assert ipaddress.ip_address(tls["host"]) in ipaddress.ip_network("100.64.0.0/10")
+        try:
+            with socket.create_connection((tls["host"], tls["port"]), timeout=5):
+                print("PASS temporary source TCP connection", flush=True)
+        except OSError as exc:
+            print("BLOCKED source TCP", type(exc).__name__, flush=True)
+            sys.exit(3)
         now = int(time.time())
         store["activatedAt"] = now - 60
 
