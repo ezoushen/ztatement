@@ -1,0 +1,220 @@
+"""receiver HTTPS MCP edge. No signing keys or owner operations in this process."""
+
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from hashlib import sha256
+from pathlib import Path
+from secrets import compare_digest, token_hex
+
+import uvicorn
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from starlette.applications import Starlette
+from starlette.responses import Response
+from starlette.routing import Route
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from project_verify import project_pins
+from statements import check, require
+from t3_verify import public_keys, statement_details
+
+
+async def signer_call(path, name, arguments):
+    """One local MCP exchange per socket-activated process."""
+    require(name in ("status", "sign", "revoke"))
+    async with asyncio.timeout(10):
+        reader, writer = await asyncio.open_unix_connection(path, limit=1048576)
+        try:
+
+            async def rpc(method, params, number=None):
+                packet = {"jsonrpc": "2.0", "method": method, "params": params}
+                if number is not None:
+                    packet["id"] = number
+                writer.write(json.dumps(packet, ensure_ascii=False).encode() + b"\n")
+                await writer.drain()
+                if number is not None:
+                    reply = json.loads(await reader.readline())
+                    require(reply["id"] == number and reply["jsonrpc"] == "2.0")
+                    return reply["result"]
+
+            await rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "ztatement-local", "version": "1"},
+                },
+                1,
+            )
+            await rpc("notifications/initialized", {})
+            result = await rpc("tools/call", {"name": name, "arguments": arguments}, 2)
+            require(not result.get("isError"))
+            return json.loads(result["content"][0]["text"])
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+def role_server(pins, role, folder, status):
+    server = Server("ztatement")
+    signer, source = public_keys(pins)
+    pending = {}
+    fields = {"verify_statement": (), "verify_status": ("sid", "challenge")}
+    if role == "rakazo":
+        fields.update(request_statement=(), request_revocation=("sid",))
+    descriptions = {
+        "verify_statement": "Check the single published statement. Use verify_status for the final result.",
+        "verify_status": "Check a fresh challenge. An active statement never grants execution.",
+        "request_statement": "Request independent owner review of the pinned reply. No signing authority.",
+        "request_revocation": "Request owner review of revocation. Does not revoke.",
+    }
+
+    @server.list_tools()
+    async def tools():
+        return [
+            types.Tool(
+                name=k,
+                description=descriptions[k],
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        n: {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                        for n in names
+                    },
+                    "required": list(names),
+                    "additionalProperties": False,
+                },
+            )
+            for k, names in fields.items()
+        ]
+
+    async def execute(name, args):
+        require(name in fields and set(args) == set(fields[name]))
+        now = int(time.time())
+        published = folder / "statement.json"
+        if name.startswith("request_"):
+            op = "approve" if name == "request_statement" else "revoke"
+            if op == "approve":
+                require(not published.exists())
+            else:
+                signed = check(signer, "statement", json.loads(published.read_bytes()))
+                require(signed["sid"] == args["sid"])
+            marker = folder / "requests" / (op + ".request")
+            try:
+                with marker.open("x") as f:
+                    f.write(json.dumps(args))
+                    os.fchmod(f.fileno(), 0o640)
+            except FileExistsError:
+                require(json.loads(marker.read_bytes()) == args)
+            return {"state": "pending"}
+        for challenge in list(pending):
+            if pending[challenge][1] <= now:
+                del pending[challenge]
+        if name == "verify_statement":
+            require(len(pending) < 128)
+            signed, body, origin = statement_details(
+                pins, signer, source, json.loads(published.read_bytes()), now
+            )
+            challenge = token_hex(32)
+            pending[challenge] = (signed["sid"], min(now + 30, body["expires"]), origin)
+            return {"sid": signed["sid"], "challenge": challenge, "active": None}
+        sid, deadline, origin = pending.pop(args["challenge"])
+        require(sid == args["sid"])
+        result = check(signer, "status", await status(args))
+        require(
+            result == args | {"active": True}
+            and result["active"] is True
+            and time.time() < deadline
+        )
+        return {"sid": sid, "active": True, "origin": origin}
+
+    @server.call_tool()
+    async def call(name, arguments):
+        try:
+            out = await execute(name, arguments)
+            out.update(
+                executionGranted=False,
+                humanPresenceProved=False,
+                profile=pins["profile"],
+            )
+            return [types.TextContent(type="text", text=json.dumps(out))]
+        except Exception:  # noqa: BLE001 - no host or message details at this boundary
+            return types.CallToolResult(
+                isError=True, content=[types.TextContent(type="text", text="DENIED")]
+            )
+
+    return server
+
+
+def build(pins, host, auth, folder, status):
+    require(set(auth) == {"rakazo", "t3"} and len(set(auth.values())) == 2)
+    require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
+    managers = {
+        role: StreamableHTTPSessionManager(
+            role_server(pins, role, folder, status),
+            stateless=True,
+            json_response=True,
+            max_request_body_size=16384,
+        )
+        for role in auth
+    }
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with AsyncExitStack() as stack:
+            for manager in managers.values():
+                await stack.enter_async_context(manager.run())
+            yield
+
+    class Endpoint:
+        async def __call__(self, scope, receive, send):
+            headers = scope["headers"]
+
+            def values(name):
+                return [v for k, v in headers if k == name]
+
+            tokens = values(b"authorization")
+            if (
+                scope["scheme"] == "https"
+                and values(b"host") == [host.encode()]
+                and not values(b"origin")
+                and len(tokens) == 1
+                and re.fullmatch(rb"Bearer [0-9a-f]{64}", tokens[0])
+            ):
+                fingerprint = sha256(tokens[0][7:]).hexdigest()
+                for role, expected in auth.items():
+                    if compare_digest(expected, fingerprint):
+                        return await managers[role].handle_request(scope, receive, send)
+            await Response(status_code=401)(scope, receive, send)
+
+    return Starlette(
+        routes=[Route("/mcp", Endpoint(), methods=["POST", "GET", "DELETE"])],
+        lifespan=lifespan,
+    )
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    config = json.loads(Path(sys.argv[1]).read_bytes())
+    pins = project_pins(Path(config["pins"]))
+
+    async def status(args):
+        return await signer_call(config["socket"], "status", args)
+
+    app = build(pins, config["host"], config["auth"], Path(config["folder"]), status)
+    uvicorn.run(
+        app,
+        host=config["bind"],
+        port=config["port"],
+        ssl_certfile=config["cert"],
+        ssl_keyfile=config["key"],
+        access_log=False,
+        proxy_headers=False,
+        ws="none",
+    )

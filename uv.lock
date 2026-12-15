@@ -520,8 +520,11 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "httpx" },
     { name = "mcp" },
     { name = "rfc8785" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -532,8 +535,11 @@ attestor = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = "==51.0.1" },
+    { name = "httpx", specifier = "==0.29.0" },
     { name = "mcp", specifier = "==1.30.0" },
     { name = "rfc8785", specifier = "==0.1.4" },
+    { name = "starlette", specifier = "==1.10.0" },
+    { name = "uvicorn", specifier = "==0.57.0" },
 ]
 
 [package.metadata.requires-dev]

@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ztatement 本人確認</title>
+<style nonce="NONCE">body{max-width:46rem;margin:6vh auto;padding:0 1rem;font:17px/1.65 system-ui;color:#162d32;background:#f7faf9}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;border:1px solid #c7dad7;padding:1rem;border-radius:10px;font-size:14px}button{background:#095953;color:white;padding:.8rem 1.2rem;border:0;border-radius:8px;font:inherit}button:disabled{opacity:.5}</style>
+<main><small>ztatement / 本人確認</small><h1 id="title">正在核對請求</h1>
+<p>請核對操作、帳號、收件專案、公鑰及訊息內容。若有不符，請關閉頁面。此流程不授予執行權。</p>
+<pre id="details"></pre><button disabled id="confirm">等待核對</button><p role="status" id="status"></p></main>
+<script nonce="NONCE">
+const ticket=location.hash.slice(1), button=document.querySelector("#confirm"), statusLine=document.querySelector("#status");
+history.replaceState(null,"","/");
+async function post(route,data){
+ const response=await fetch(route,{method:"POST",credentials:"omit",redirect:"error",headers:{"Content-Type":"application/json",Authorization:"Bearer "+ticket},body:JSON.stringify(data)});
+ if(!response.ok)throw Error();
+ return response.json();
+}
+function denied(){button.disabled=true;statusLine.textContent="請求已失效或未完成。請停止並核對狀態。"}
+post("/begin",{}).then(({display,options})=>{
+ const label={enroll:"登錄本人通行密鑰",approve:"核准這一則聲明",revoke:"撤銷這一則聲明"}[display.action];
+ document.querySelector("#title").textContent=label;
+ document.querySelector("#details").textContent=JSON.stringify(display,null,2).replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,c=>"\\u"+c.charCodeAt(0).toString(16));
+ button.textContent=label;button.disabled=false;
+ button.onclick=async()=>{
+  button.disabled=true;
+  try{
+   const credential=display.action==="enroll"?await navigator.credentials.create({publicKey:PublicKeyCredential.parseCreationOptionsFromJSON(options)}):await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(options)});
+   await post("/finish",credential.toJSON());statusLine.textContent=label+"已完成。請關閉此頁。";
+  }catch{denied()}
+ };
+}).catch(denied);
+</script></html>

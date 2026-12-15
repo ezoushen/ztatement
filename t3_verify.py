@@ -26,6 +26,26 @@ def public_keys(config):
     return signer, source
 
 
+def statement_details(config, signer, source, statement, now):
+    signed = check(signer, "statement", statement)
+    require(set(signed) == {"sid", "source"})
+    body = check(source, "source", signed["source"])
+    validate(body)
+    if config["profile"] == "acceptance":
+        account_statement(body)
+    require(signed["sid"] == digest(body))
+    require(
+        all(
+            body[k] == config[k]
+            for k in ("issuer", "subject", "audience", "conversation")
+        )
+    )
+    require(body["issued"] <= now < body["expires"])
+    origin = body["context"]["origin"]
+    require(origin in ("interactive", "account-only"))
+    return signed, body, origin
+
+
 def build(config, fixture=None):
     signer, source = public_keys(config)
     pending = {}
@@ -69,22 +89,10 @@ def build(config, fixture=None):
             if pending[key][1] <= now:
                 del pending[key]
         if name == "verify_statement":
-            signed = check(signer, "statement", arguments["statement"])
-            require(set(signed) == {"sid", "source"})
-            body = check(source, "source", signed["source"])
-            validate(body)
-            if config["profile"] == "acceptance":
-                account_statement(body)
-            require(signed["sid"] == digest(body))
-            require(
-                all(
-                    body[k] == config[k]
-                    for k in ("issuer", "subject", "audience", "conversation")
-                )
+            require(len(pending) < 128)
+            signed, body, origin = statement_details(
+                config, signer, source, arguments["statement"], now
             )
-            require(body["issued"] <= now < body["expires"] and len(pending) < 128)
-            origin = body["context"]["origin"]
-            require(origin in ("interactive", "account-only"))
             challenge = token_hex(32)
             pending[challenge] = (signed["sid"], min(body["expires"], now + 30), origin)
             return {"sid": signed["sid"], "challenge": challenge, "active": None}

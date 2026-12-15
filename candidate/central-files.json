@@ -1,0 +1,12 @@
+{
+  "receiver": [
+    "central.py", "t3_verify.py", "project_verify.py", "owner_portal.py",
+    "owner_review.py", "review.html", "acceptance.py", "source_relay.py",
+    "statements.py", "pyproject.toml", "uv.lock"
+  ],
+  "source": [
+    "source_relay.py", "source_reader.py", "committed_source.py",
+    "source_adapter.py", "statements.py", "rakazo_provider.mjs",
+    "pyproject.toml", "uv.lock"
+  ]
+}

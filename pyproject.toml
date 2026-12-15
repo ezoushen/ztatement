@@ -2,7 +2,14 @@
 name = "ztatement"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = ["cryptography==51.0.1","mcp==1.30.0","rfc8785==0.1.4"]
+dependencies = [
+    "cryptography==51.0.1",
+    "httpx==0.29.0",
+    "mcp==1.30.0",
+    "rfc8785==0.1.4",
+    "starlette==1.10.0",
+    "uvicorn==0.57.0",
+]
 
 [dependency-groups]
 attestor = [

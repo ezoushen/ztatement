@@ -5,6 +5,7 @@ import re
 import time
 from secrets import token_hex
 from threading import Lock
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from webauthn import (
@@ -39,7 +40,9 @@ class Review:
     ):
         validate_pins(pins)
         require(action in ("approve", "revoke"))
-        require(re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)+", origin))
+        require(
+            re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?", origin)
+        )
         source = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pins["source"]))
         owner_id = owner.public_key().public_bytes_raw().hex()
         require(owner_id not in (pins["source"], pins["signer"]))
@@ -95,7 +98,7 @@ class Review:
         self.challenge = bytes.fromhex(
             digest(["ztatement/owner-review/1", self.display, token_hex(32)])
         )
-        self.rp = origin.removeprefix("https://")
+        self.rp = urlsplit(origin).hostname
         self.options = json.loads(
             options_to_json(
                 generate_authentication_options(
