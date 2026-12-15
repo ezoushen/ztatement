@@ -16,8 +16,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from mcp import types
-from mcp.server.lowlevel import Server
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from statements import check, digest, require, seal
@@ -164,6 +162,9 @@ def verify(cfg, args, now):
 
 
 def server(cfg):
+    from mcp import types
+    from mcp.server.lowlevel import Server
+
     app = Server("ztatement-observations")
 
     @app.list_tools()

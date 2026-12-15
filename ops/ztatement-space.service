@@ -1,0 +1,34 @@
+[Unit]
+Description=ztatement Space observations
+After=network-online.target tailscaled.service
+ConditionPathExists=/etc/ztatement-space/binding.json
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=ztatement-space
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/ztatement/space-v1/@REVISION@
+ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/space-v1/@REVISION@/ops/launch.py
+LoadCredential=binding.json:/etc/ztatement-space/binding.json
+LoadCredential=local.pem:/etc/ztatement-space/local.pem
+LoadCredential=local.key:/etc/ztatement-space/local.key
+LoadCredential=peer.pem:/etc/ztatement-space/peer.pem
+@SOURCE@
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+Restart=on-failure
+RestartSec=15
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

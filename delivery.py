@@ -1,0 +1,187 @@
+"""Authenticated source push. The receiver keeps only signed, scoped observations."""
+
+import asyncio
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from observations import DOMAIN, ID, TTL, scope
+from source_relay import peer, tls
+from statements import check, digest, require, seal
+
+SNAPSHOT = "rakazo-snapshot-v1"
+MAX_BYTES = 4 * 1024 * 1024
+
+
+def destination(cfg):
+    return digest({k: cfg[k] for k in ("space", "subject", "collector", "audience")})
+
+
+def snapshot(cfg, key, now):
+    """Take a consistent snapshot of one trusted local store."""
+    uri = Path(cfg["db"]).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("BEGIN")
+        binding, cursor = db.execute("SELECT binding,cursor FROM state").fetchone()
+        require(binding == digest([scope(cfg), cfg["public"]]))
+        receipts = [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT signed FROM receipts WHERE expiry>? ORDER BY id", (now,)
+            )
+        ]
+    return seal(
+        key,
+        SNAPSHOT,
+        {
+            "destination": destination(cfg),
+            "group": cfg["group"],
+            "thread": cfg["thread"],
+            "scope": scope(cfg),
+            "cursor": cursor,
+            "issued": now,
+            "receipts": receipts,
+        },
+    )
+
+
+def checked(key, domain, signed):
+    try:
+        return check(key, domain, signed)
+    except InvalidSignature:
+        raise ValueError("untrusted source") from None
+
+
+def accept(cfg, envelope, now):
+    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(cfg["public"]))
+    body = checked(key, SNAPSHOT, envelope)
+    require(
+        set(body)
+        == {"destination", "group", "thread", "scope", "cursor", "issued", "receipts"}
+        and body["destination"] == destination(cfg)
+        and body["scope"]
+        == scope(cfg | {"group": body["group"], "thread": body["thread"]})
+    )
+    if "db" in cfg:
+        require(scope(cfg) == body["scope"])
+        path = Path(cfg["db"])
+    else:
+        path = Path(cfg["directory"]) / (body["scope"] + ".db")
+    require(path.is_absolute() and not path.is_symlink())
+    cursor = body["cursor"]
+    require(
+        type(cursor) is int
+        and cursor >= -1
+        and type(body["issued"]) is int
+        and abs(now - body["issued"]) <= 120
+    )
+    require(type(body["receipts"]) is list)
+    rows = []
+    seen = set()
+    for signed in body["receipts"]:
+        r = checked(key, DOMAIN, signed)
+        require(
+            set(r) == {"created", "messageId", "replyTo", "scope", "seq", "textSha256"}
+        )
+        require(
+            r["scope"] == body["scope"]
+            and type(r["seq"]) is int
+            and 0 <= r["seq"] <= cursor
+            and r["seq"] not in seen
+        )
+        seen.add(r["seq"])
+        require(
+            re.fullmatch(ID, r["messageId"])
+            and (r["replyTo"] == "" or re.fullmatch(ID, r["replyTo"]))
+            and r["replyTo"] != r["messageId"]
+        )
+        require(
+            re.fullmatch("[0-9a-f]{64}", r["textSha256"])
+            and type(r["created"]) is int
+            and r["created"] <= body["issued"] + 30
+        )
+        expiry = r["created"] + TTL
+        if expiry > now:
+            rows.append((r["messageId"], expiry, json.dumps(signed, sort_keys=True)))
+    binding = digest([body["scope"], cfg["public"]])
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("PRAGMA secure_delete=ON")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS replica(singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT, cursor INTEGER)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, expiry INTEGER, signed TEXT)"
+        )
+        prior = db.execute("SELECT binding,cursor FROM replica").fetchone()
+        db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
+        if prior:
+            require(prior[0] == binding and prior[1] <= cursor)
+            if prior[1] == cursor:
+                require(
+                    db.execute(
+                        "SELECT id,expiry,signed FROM receipts ORDER BY id"
+                    ).fetchall()
+                    == sorted(rows)
+                )
+                return
+        db.execute("DELETE FROM receipts")
+        db.executemany("INSERT INTO receipts VALUES(?,?,?)", rows)
+        db.execute("INSERT OR REPLACE INTO replica VALUES(1,?,?)", (binding, cursor))
+
+
+def sweep(cfg, now):
+    if Path(cfg["db"]).is_file():
+        with closing(sqlite3.connect(cfg["db"])) as db, db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
+
+
+async def send(config, envelope):
+    data = json.dumps(envelope, separators=(",", ":")).encode()
+    require(len(data) <= MAX_BYTES)
+    async with asyncio.timeout(20):
+        reader, writer = await asyncio.open_connection(
+            config["host"], config["port"], ssl=tls(config, False), limit=256
+        )
+        try:
+            peer(writer, config)
+            writer.write(data + b"\n")
+            await writer.drain()
+            require(await reader.readline() == digest(envelope).encode() + b"\n")
+        finally:
+            writer.close()
+
+
+async def listener(cfg, config):
+    lock = asyncio.Lock()
+
+    async def receive(reader, writer):
+        try:
+            async with asyncio.timeout(20):
+                peer(writer, config)
+                data = await reader.readuntil(b"\n")
+                envelope = json.loads(data)
+                async with lock:
+                    await asyncio.to_thread(accept, cfg, envelope, int(time.time()))
+                writer.write(digest(envelope).encode() + b"\n")
+                await writer.drain()
+        except Exception:  # noqa: BLE001 - do not echo rejected data
+            return
+        finally:
+            writer.close()
+
+    return await asyncio.start_server(
+        receive,
+        config["bind"],
+        config["port"],
+        ssl=tls(config, True),
+        ssl_handshake_timeout=4,
+        limit=MAX_BYTES,
+    )

@@ -1,0 +1,69 @@
+"""Build Linux bundles from tracked sources and locked, target-specific dependencies."""
+
+import hashlib
+import io
+import subprocess
+import zipfile
+from pathlib import Path
+
+common = [
+    "observations.py",
+    "statements.py",
+    "source_relay.py",
+    "space_watcher.py",
+    "delivery.py",
+    "watcher_runtime.py",
+]
+specific = {
+    "source": ["group_port.mjs", "group_source.mjs", "ops/source312.txt"],
+    "receiver": [
+        "central.py",
+        "t3_verify.py",
+        "project_verify.py",
+        "acceptance.py",
+        "pyproject.toml",
+        "uv.lock",
+    ],
+}
+
+
+def bundle(role, revision, vendor):
+    files = {}
+    for name in common + specific[role]:
+        files[name] = subprocess.check_output(["git", "show", revision + ":" + name])
+        assert files[name] == Path(name).read_bytes()
+    for path in ("ops/launch.py", "ops/ztatement-space.service"):
+        files[path] = subprocess.check_output(["git", "show", revision + ":" + path])
+        assert files[path] == Path(path).read_bytes()
+    directive = (
+        "LoadCredential=observer.key:/etc/ztatement-space/observer.key"
+        if role == "source"
+        else ""
+    )
+    unit = (
+        files.pop("ops/ztatement-space.service")
+        .decode()
+        .replace("@REVISION@", revision)
+        .replace("@SOURCE@", directive)
+    )
+    files["ztatement-space.service"] = unit.encode()
+    files["REVISION"] = (revision + "\n").encode()
+    files["ROLE"] = (role + "\n").encode()
+    for path in sorted(vendor.rglob("*")):
+        rel = path.relative_to(vendor)
+        if (
+            path.is_file()
+            and rel.parts[0] != "bin"
+            and not rel.parts[0].startswith(".")
+            and "__pycache__" not in rel.parts
+        ):
+            assert not path.is_symlink()
+            files["vendor/" + str(rel)] = path.read_bytes()
+    files["MANIFEST"] = "".join(
+        f"{hashlib.sha256(v).hexdigest()}  {k}\n" for k, v in sorted(files.items())
+    ).encode()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in sorted(files.items()):
+            z.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()

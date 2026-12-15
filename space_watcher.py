@@ -45,7 +45,7 @@ def sync_group(cfg, key, row, fetch, now):
         require(store.cursor <= head)
         for event in fetch(bound["thread"], store.cursor, head):
             require(event["seq"] <= head)
-            if created > activated:
+            if created > activated and event["type"] != "skip":
                 stamp = datetime.fromisoformat(event["createdAt"])
                 require(stamp.tzinfo is not None and stamp.timestamp() >= created)
             store.ingest(event, now)

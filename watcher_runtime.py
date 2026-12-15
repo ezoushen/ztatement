@@ -1,0 +1,176 @@
+"""Run local, operator-bound source reads and receiver replication in separate processes."""
+
+import asyncio
+import json
+import os
+import re
+import socket
+import stat
+import struct
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from delivery import MAX_BYTES, listener, send, snapshot, sweep
+from observations import scope
+from space_watcher import binding, sync_group
+from statements import require
+
+
+def query(feed, request):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(15)
+        conn.connect(feed["socket"])
+        _, uid, _ = struct.unpack(
+            "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        require(uid == feed["uid"])
+        conn.sendall(json.dumps(request).encode() + b"\n")
+        with conn.makefile("rb") as stream:
+            line = stream.readline(MAX_BYTES + 1)
+        require(line.endswith(b"\n") and len(line) <= MAX_BYTES)
+        return json.loads(line)
+
+
+def collect(cfg, key, row, request, now):
+    def fetch(thread, after, head):
+        while after < head:
+            page = request(
+                {
+                    "op": "batch",
+                    "thread": thread,
+                    "group": row["groupId"],
+                    "after": after,
+                    "through": head,
+                }
+            )
+            through = page["cursor"]
+            require(type(through) is int and after < through <= head)
+            last = after
+            for event in page["events"]:
+                require(type(event["seq"]) is int and last < event["seq"] <= through)
+                last = event["seq"]
+                yield event
+            if last < through:
+                yield {
+                    "spaceId": cfg["space"],
+                    "threadId": thread,
+                    "seq": through,
+                    "type": "skip",
+                }
+            after = through
+
+    return sync_group(cfg, key, row, fetch, now)
+
+
+def purge_all(directory, now):
+    for path in Path(directory).glob("*.db"):
+        if re.fullmatch(r"[0-9a-f]{64}\.db", path.name) and not path.is_symlink():
+            sweep({"db": str(path)}, now)
+
+
+async def publish(cfg, key, request, ack):
+    groups = await asyncio.to_thread(request, {"op": "groups"})
+    require(isinstance(groups, list))
+    errors = 0
+    for row in groups:
+        try:
+            now = int(time.time())
+            bound = binding(cfg["store"], row)
+            cursor = await asyncio.to_thread(
+                collect, cfg["store"], key, row, request, now
+            )
+            name = scope(bound)
+            if ack.get(name) == cursor:
+                continue
+            signed = await asyncio.to_thread(snapshot, bound, key, int(time.time()))
+            await send(cfg["tls"], signed)
+            ack[name] = cursor
+        except Exception:  # noqa: BLE001 - isolate groups, retry without exposing message data
+            errors += 1
+    require(not errors)
+
+
+async def source(cfg):
+    path = Path(cfg["signingKey"])
+    require(
+        path.is_absolute()
+        and stat.S_ISREG(path.lstat().st_mode)
+        and not path.stat().st_mode & 0o077
+    )
+    key = Ed25519PrivateKey.from_private_bytes(path.read_bytes())
+    require(key.public_key().public_bytes_raw().hex() == cfg["store"]["public"])
+    ack = {}
+    while True:
+        try:
+            await publish(cfg, key, lambda req: query(cfg["feed"], req), ack)
+        except Exception:  # noqa: BLE001 - retries are from committed local state
+            print("SOURCE_UNAVAILABLE", flush=True)
+        await asyncio.sleep(15)
+
+
+async def clean(directory):
+    while True:
+        await asyncio.to_thread(purge_all, directory, int(time.time()))
+        await asyncio.sleep(60)
+
+
+async def receiver(cfg):
+    import uvicorn
+
+    from central import build
+
+    store = cfg["store"]
+    endpoint = cfg["mcp"]
+    bound = store | {"group": endpoint["group"], "thread": endpoint["thread"]}
+    bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
+    tls = cfg["tls"]
+    host = tls["bind"] + ":" + str(endpoint["port"])
+    app = build(None, host, endpoint["auth"], None, None, observations=bound)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=tls["bind"],
+            port=endpoint["port"],
+            ssl_certfile=tls["cert"],
+            ssl_keyfile=tls["key"],
+            proxy_headers=False,
+            access_log=False,
+            ws="none",
+            log_level="warning",
+        )
+    )
+    async with await listener(store, tls):
+        await server.serve()
+    require(server.started)
+
+
+async def serve(cfg):
+    store = cfg["store"]
+    require(
+        Path(store["directory"]).is_absolute() and Path(store["directory"]).is_dir()
+    )
+    async with asyncio.TaskGroup() as tasks:
+        cleaner = tasks.create_task(clean(store["directory"]))
+        if cfg["role"] == "source":
+            await source(cfg)
+        else:
+            require(
+                cfg["role"] == "receiver"
+                and "signingKey" not in cfg
+                and "key" not in store
+                and "db" not in store
+            )
+            await receiver(cfg)
+            cleaner.cancel()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        asyncio.run(serve(json.loads(Path(sys.argv[1]).read_bytes())))
+    except Exception:  # noqa: BLE001 - no config details in service logs
+        sys.exit("Runtime unavailable")
