@@ -20,11 +20,39 @@ const select = {
   createdAt: true,
 };
 
+// Only the authenticated host can supply subject. Never infer it from a message.
+export async function resolveScope(client, locator, subject) {
+  const { space, group, bot, parent, reply } = locator;
+  if (
+    !isDeepStrictEqual(locator, { space, group, bot, parent, reply }) ||
+    ![space, group, bot, parent, subject].every(
+      (v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,192}$/.test(v),
+    )
+  ) {
+    throw new Error("Incomplete group binding");
+  }
+  const thread = await client.thread.findUnique({
+    where: { groupId: group, spaceId: space },
+    select: { id: true, spaceId: true },
+  });
+  if (!thread?.id || thread.spaceId !== space)
+    throw new Error("Group unavailable");
+  return Object.freeze({
+    space,
+    group,
+    bot,
+    parent,
+    reply,
+    subject,
+    thread: thread.id,
+  });
+}
+
 export function createProvider(pins, client, authorize) {
   const scope = Object.freeze({ ...pins });
-  const { space, thread, bot, parent, reply, subject } = scope;
+  const { space, group, thread, bot, parent, reply, subject } = scope;
   if (
-    ![space, thread, bot, parent, subject].every(
+    ![space, group, thread, bot, parent, subject].every(
       (v) => typeof v === "string" && v.length,
     ) ||
     !(
@@ -44,6 +72,7 @@ export function createProvider(pins, client, authorize) {
         botId: null,
         replyToMessageId: parentId,
         thread: {
+          groupId: group,
           spaceId: space,
           group: {
             spaceId: space,

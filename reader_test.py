@@ -101,6 +101,7 @@ async def run(root):
     state = deepcopy(original)
     scope = {
         "space": "test-space",
+        "group": "selected-group",
         "thread": "room",
         "bot": "test-example-bot",
         "subject": "person",

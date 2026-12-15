@@ -47,7 +47,9 @@ def fetch(path, scope, mode):
 
 def handle(config, query):
     scope = config["scope"]
-    require(set(scope) == {"space", "thread", "subject", "bot", "parent", "reply"})
+    require(
+        set(scope) == {"space", "group", "thread", "subject", "bot", "parent", "reply"}
+    )
     parent, reply = scope["parent"], scope["reply"]
     require(
         all(

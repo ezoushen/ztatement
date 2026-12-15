@@ -6,11 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { startProvider } from "./rakazo_provider.mjs";
+import { resolveScope, startProvider } from "./rakazo_provider.mjs";
 
 const scope = {
   space: "test",
   subject: "account",
+  group: "selected-group",
   thread: "room",
   bot: "example-bot",
   parent: "plan",
@@ -58,6 +59,7 @@ const tx = {
       assert.equal(where.threadId, scope.thread);
       assert.equal(where.authorUserId, scope.subject);
       assert.equal(where.thread.spaceId, scope.space);
+      assert.equal(where.thread.groupId, scope.group);
       assert.equal(where.thread.group.members.some.botId, scope.bot);
       assert.ok(select.clientNonce && !select.toolHistory);
       reads++;
@@ -109,6 +111,25 @@ const authorize = async (transaction, request) => {
   assert.deepEqual(request, scope);
   return { authorized: allowed, historyComplete: retained };
 };
+const { thread, subject, ...locator } = scope;
+const binding = {
+  thread: {
+    async findUnique({ where, select }) {
+      assert.equal(where.groupId, scope.group);
+      if (where.spaceId !== scope.space) return null;
+      assert.deepEqual(select, { id: true, spaceId: true });
+      return { id: thread, spaceId: scope.space };
+    },
+  },
+};
+assert.deepEqual(await resolveScope(binding, locator, subject), scope);
+await assert.rejects(
+  resolveScope(binding, { ...locator, space: "elsewhere" }, subject),
+);
+await assert.rejects(resolveScope(binding, locator, null));
+await assert.rejects(
+  resolveScope(binding, { ...locator, thread: "override" }, subject),
+);
 const dir = mkdtempSync(join(tmpdir(), "zr-"));
 const provider = join(dir, "host.sock"),
   config = join(dir, "config.json");
@@ -152,6 +173,7 @@ try {
       (await inspect({ [key]: "other" })).error,
       "UNAVAILABLE_OR_DENIED",
     );
+  assert.ok((await inspect({ group: undefined })).error);
   allowed = false;
   assert.ok((await inspect()).error);
   allowed = true;
