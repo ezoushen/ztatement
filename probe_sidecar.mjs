@@ -1,4 +1,5 @@
 // Isolated feasibility probe. No host mounts, network, real account or application secrets.
+import { followFixture } from "./probe_follow.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -192,12 +193,21 @@ try {
     "PASS PG16 restricted view: only selected metadata, no body, no base-table reads or view writes",
   );
   // Synthetic source process alone has the test key. Never supply it to the reader.
-  const row = JSON.parse(sql("SELECT payload FROM events WHERE id='e'"));
-  const original = openJson(row, (v) => decryptText(key, eventLoc, v));
+  const frame = await followFixture({
+    root,
+    source,
+    sql,
+    read,
+    open: (row) =>
+      openJson(row.payload, (v) =>
+        decryptText(key, loc("events", "payload", row.id), v),
+      ),
+  });
+  const original = frame.payload;
   assert.deepEqual(original, payload);
   const hash = (v) => createHash("sha256").update(v).digest("hex");
   assert.equal(hash(original.blocks[0].text), hash(text));
-  assert.notEqual(hash(JSON.stringify(row)), hash(text));
+  assert.notEqual(hash(JSON.stringify(sealed)), hash(text));
   console.log(
     "PASS synthetic trusted source can recover exact UTF-8 digest; ciphertext digest does not match",
   );
@@ -213,17 +223,34 @@ try {
     }),
   );
   const body = {
-    created: Math.floor(Date.now() / 1000),
+    created: Math.floor(Date.parse(frame.createdAt) / 1000),
     messageId: original.messageId,
     replyTo: original.replyToMessageId ?? "",
     scope,
-    seq: 1,
+    seq: frame.seq,
     textSha256: hash(original.blocks[0].text),
   };
   const pinHex = Buffer.from(
     publicKey.export({ format: "jwk" }).x,
     "base64url",
   ).toString("hex");
+  function verifyProjection(committed) {
+    const bytes = Buffer.from(
+      "personal-statement/1/rakazo-account-observation-v1\0" +
+        JSON.stringify(committed, Object.keys(committed).sort()),
+    );
+    const signature = sign(null, bytes, privateKey).toString("hex");
+
+    execFileSync(".venv/bin/python", ["-IB", "projection_test.py", pinHex], {
+      input: JSON.stringify({ body: committed, signature }),
+      stdio: ["pipe", "inherit", "inherit"],
+    });
+  }
+  // The standalone watcher needs no writes to the source database.
+  verifyProjection(body);
+  console.log(
+    "PASS direct signed watcher digest -> HTTPS MCP without source outbox or reverse lookup",
+  );
   // Proposed source-side outbox, exercised only in this disposable database.
   // Stage a fresh encrypted event and its digest in one transaction.
   sql(`CREATE TABLE outbox (event_id text PRIMARY KEY, body jsonb NOT NULL);
@@ -243,20 +270,11 @@ try {
     sql("SELECT body FROM outbox WHERE event_id='new'"),
   );
   assert.deepEqual(committed, body);
-  const bytes = Buffer.from(
-    "personal-statement/1/rakazo-account-observation-v1\0" +
-      JSON.stringify(committed, Object.keys(committed).sort()),
-  );
-  const signature = sign(null, bytes, privateKey).toString("hex");
-
   sql("DELETE FROM events WHERE id='new'");
   console.log(
     "PASS synthetic PG16 outbox: rollback leaves no event or digest, commit and retry leave one pair",
   );
-  execFileSync(".venv/bin/python", ["-IB", "projection_test.py", pinHex], {
-    input: JSON.stringify({ body: committed, signature }),
-    stdio: ["pipe", "inherit", "inherit"],
-  });
+  verifyProjection(committed);
   // Plaintext control in this disposable lab only.
   sql(`UPDATE messages SET blocks='${JSON.stringify(blocks)}' WHERE id='m';
        UPDATE events SET payload='${JSON.stringify(payload)}' WHERE id='e';`);
