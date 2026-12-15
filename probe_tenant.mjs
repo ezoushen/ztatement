@@ -4,19 +4,29 @@ import assert from "node:assert/strict";
 import { project, tenantSource } from "./group_source.mjs";
 
 export async function probeTenant({ sql, openEvent, openMessage }) {
-  sql(`ALTER TABLE events ADD COLUMN seq integer DEFAULT 0;
+  // The small crypto fixture omits the catalog tables in the generated-schema
+  // test. Mirror their grants and log in directly as the dedicated reader.
+  sql(`CREATE TABLE chat_group_members(id text);
+       CREATE TABLE chat_groups(id text);
+       CREATE TABLE space_keys(id text);
+       CREATE TABLE space_members(id text);
+       CREATE TABLE spaces(id text);
+       CREATE ROLE tenant_reader LOGIN;
+       ALTER ROLE tenant_reader SET default_transaction_read_only=on;
+       GRANT SELECT ON bots,chat_group_members,chat_groups,events,messages,
+         space_keys,space_members,spaces,threads TO tenant_reader;
+       ALTER TABLE events ADD COLUMN seq integer DEFAULT 0;
        UPDATE events SET seq=CASE id WHEN 'peer' THEN 1 WHEN 'bot' THEN 2 ELSE 0 END;
        ALTER TABLE events ADD COLUMN "createdAt" timestamptz DEFAULT now();`);
   let actor = "u";
   let opened = 0;
   const read = (query) => {
     const result = sql(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
-      SET LOCAL ROLE projector;
       SET LOCAL app.space_id='s';
       SET LOCAL app.user_id='${actor}';
       SET LOCAL app.rls_bypass='off';
       SELECT COALESCE(json_agg(x),'[]'::json) FROM (${query}) AS x;
-      ROLLBACK;`);
+      ROLLBACK;`, "tenant_reader");
     return JSON.parse(result);
   };
   const db = {
