@@ -198,9 +198,18 @@ try {
     source,
     sql,
     read,
+    second: seal(
+      { ...payload, messageId: "second" },
+      "EVENT_PAYLOAD_PLAIN_KEYS",
+      { ...eventLoc, rowId: "second", owner: "other" },
+    ),
     open: (row) =>
       openJson(row.payload, (v) =>
-        decryptText(key, loc("events", "payload", row.id), v),
+        decryptText(
+          key,
+          { ...loc("events", "payload", row.id), owner: row.threadId },
+          v,
+        ),
       ),
   });
   const original = frame.payload;

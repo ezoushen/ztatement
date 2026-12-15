@@ -1,10 +1,11 @@
 // Isolated PG fixture only. The reader gets a restricted projection and an
 // injected synthetic opener. Neither is an installed Rakazo service.
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export async function followFixture({ root, source, sql, read, open }) {
+export async function followFixture({ root, source, sql, read, open, second }) {
   const path = "src/threads/event-stream.ts";
   const file = resolve(root, "packages/db", path);
   assert.equal(readFileSync(file, "utf8"), source(path));
@@ -82,6 +83,37 @@ export async function followFixture({ root, source, sql, read, open }) {
   console.log(
     "PASS PG16 scoped event view -> Rakazo followThreadEvents: sealed ID only without opener, synthetic source recovers author and text",
   );
+  // New space-wide candidate. Keep the single-group control above.
+  sql(`
+    UPDATE events SET payload='${JSON.stringify(second)}' WHERE id='second';
+    CREATE VIEW space_input WITH (security_barrier=true) AS
+      SELECT e.id,e."spaceId",e."threadId",t."groupId",t."memberUserId",t."botId",
+             e.seq AS cursor,e.type,e.payload
+      FROM events e JOIN threads t ON t.id=e."threadId" AND t."spaceId"=e."spaceId"
+      JOIN messages m ON m.id=e.payload->>'messageId' AND m."threadId"=t.id
+      WHERE t."spaceId"='s' AND t."groupId" IS NOT NULL AND t."memberUserId" IS NULL
+        AND t."botId" IS NULL AND m.role='user' AND m."authorUserId"='u'
+        AND m."botId" IS NULL AND e.type='thread.message.created';
+    ALTER VIEW space_input OWNER TO projector;
+    GRANT SELECT ON space_input TO observer;`);
+  const groups = JSON.parse(
+    read("SELECT json_agg(w ORDER BY id) FROM space_input w"),
+  );
+  assert.deepEqual(
+    groups.map((r) => r.id),
+    ["e", "second"],
+  );
+  for (const row of groups) {
+    const payload = open(row);
+    assert.equal(payload.messageId, row.payload.messageId);
+    assert.equal(payload.author.id, "u");
+    row.payload = payload;
+  }
+  execFileSync(".venv/bin/python", ["-IB", "space_test.py"], {
+    input: JSON.stringify(groups),
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  sql("DROP VIEW space_input");
   // Exercise native catch-up with an in-memory event table. No push notices.
   const rows = [];
   const cursors = [];
