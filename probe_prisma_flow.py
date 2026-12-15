@@ -20,6 +20,7 @@ from central_test import certificate, client, https
 from delivery import listener
 from integration import invoke
 from observations import scope
+from source_test import row
 from watcher_runtime import publish
 
 
@@ -53,14 +54,14 @@ async def check(root):
     key = Ed25519PrivateKey.generate()
     common = {
         "space": "s",
-        "subject": "u",
-        "audience": "isolated",
+        "subject": "person",
+        "audience": "lab-t3",
         "collector": "fixture",
         "public": key.public_key().public_bytes_raw().hex(),
     }
     source = common | {"directory": str(src), "activatedAt": int(time.time()) - 300}
     mirror = common | {"directory": str(receiver_dir)}
-    bound = mirror | {"group": "g", "thread": "t", "replica": True}
+    bound = mirror | {"group": "g", "thread": "room", "replica": True}
     bound["db"] = str(receiver_dir / (scope(bound) + ".db"))
     host = "127.0.0.1"
     async with await listener(
@@ -72,11 +73,11 @@ async def check(root):
         assert len(ack) == 2
     token = token_hex(32)
     auth = {"t3": sha256(token.encode()).hexdigest(), "rakazo": token_hex(32)}
-    q = {
-        "messageId": "r",
-        "replyTo": "m",
-        "textSha256": sha256("fixture 自動驗證".encode()).hexdigest(),
-    }
+    page = request(
+        {"op": "batch", "group": "g", "thread": "room", "after": -1, "through": 2}
+    )
+    assert [e["payload"]["messageId"] for e in page["events"]] == ["plan", "reply"]
+    matched = {}
     with socket.socket() as sock:
         sock.bind((host, 0))
         endpoint = host + ":" + str(sock.getsockname()[1])
@@ -86,13 +87,28 @@ async def check(root):
             https(receiver_dir, app, sock),
             client("https://" + endpoint + "/mcp", token, ctx) as c,
         ):
-            for args in (q, q | {"messageId": "m", "replyTo": ""}):
-                result = await invoke(c, "verify_observation", **args)
+            for event in page["events"]:
+                p = event["payload"]
+                assert event["threadId"] == "room" and event["spaceId"] == "s"
+                assert p["author"]["id"] == "person" and p["role"] == "user"
+                text = p["blocks"][0]["text"]
+                mid, parent = p["messageId"], p["replyToMessageId"]
+                assert parent == (None if mid == "plan" else "plan")
+                q = {
+                    "messageId": mid,
+                    "replyTo": parent or "",
+                    "textSha256": sha256(text.encode()).hexdigest(),
+                }
+                result = await invoke(c, "verify_observation", **q)
                 assert (
-                    result["origin"] == "account-only"
+                    result["observed"] is True
+                    and result["messageId"] == mid
+                    and result["replyTo"] == q["replyTo"]
+                    and result["origin"] == "account-only"
                     and not result["humanPresenceProved"]
                     and not result["executionGranted"]
                 )
+                matched[mid] = row(mid, text, result["created"], parent)
             for change in (
                 {"replyTo": ""},
                 {"messageId": "peer", "replyTo": ""},
@@ -102,13 +118,18 @@ async def check(root):
     for folder in (src, receiver_dir):
         assert len(list(folder.glob("*.db"))) == 2
         assert all(
-            "自動驗證".encode() not in p.read_bytes() for p in folder.glob("*.db")
+            m["blocks"][0]["text"].encode() not in p.read_bytes()
+            for p in folder.glob("*.db")
+            for m in matched.values()
         )
     print(
         "PASS PG16 encrypted rows -> Prisma tenant -> Unix socket -> two isolated stores -> pinned mTLS -> HTTPS MCP, exact root/reply and three denials"
     )
+    return matched
 
 
 os.umask(0o077)
 with TemporaryDirectory() as folder:
-    asyncio.run(check(Path(folder)))
+    rows = asyncio.run(check(Path(folder)))
+    with Path("matched.json").open("x") as output:
+        json.dump(rows, output)

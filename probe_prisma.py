@@ -1,6 +1,7 @@
 """Run the pinned Rakazo Prisma client against a disposable, loopback-only PostgreSQL 16."""
 
 import io
+import json
 import os
 import secrets
 import subprocess
@@ -14,6 +15,12 @@ repo = Path(sys.argv[1]).resolve()
 here = Path(__file__).resolve().parent
 pin = "4288e398707f98bfbcfbc80370cf66c2c575569a"
 assert sys.flags.optimize == 0
+assert sys.argv[2:] in ([], ["--rehearsal"])
+pair = json.load(sys.stdin) if sys.argv[2:] else None
+if pair is not None:
+    assert set(pair) == {"plan", "reply"}
+    assert json.loads(pair["plan"])["target"]["environment"] == "isolated"
+    assert pair["reply"] == "Approve this isolated fixture once."
 assert not os.getenv("DOCKER_HOST") and not os.getenv("DOCKER_CONTEXT")
 assert subprocess.check_output(
     ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
@@ -107,12 +114,14 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
                 addr,
                 sys.executable,
             ],
-            input=pw.encode(),
+            input=json.dumps({"password": pw, "pair": pair}).encode(),
             env=env,
             cwd=db,
             check=True,
             timeout=60,
         )
+        if pair:
+            print((db / "socket/matched.json").read_text())
     finally:
         subprocess.run(
             ["docker", "rm", "-f", cid], check=True, stdout=subprocess.DEVNULL

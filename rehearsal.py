@@ -1,5 +1,6 @@
 """Two-process synthetic acceptance with an optional T3 project relay."""
 
+import argparse
 import asyncio
 import json
 import subprocess
@@ -60,7 +61,28 @@ async def replay(root):
         raise AssertionError("accepted twice")
 
 
-async def run(root, lab, project):
+def from_prisma(repo, expected):
+    """Only feed the disposable signer the same synthetic pair verified over HTTPS."""
+    pair = {mid: data["blocks"][0]["text"] for mid, data in expected.items()}
+    result = subprocess.run(
+        [sys.executable, "-IB", here / "probe_prisma.py", repo, "--rehearsal"],
+        input=json.dumps(pair),
+        text=True,
+        stdout=subprocess.PIPE,
+        check=True,
+        timeout=120,
+    )
+    report, line = result.stdout.rstrip().rsplit("\n", 1)
+    print(report, flush=True)
+    rows = json.loads(line)
+    require(set(rows) == set(expected))
+    for mid, data in rows.items():
+        require(data == expected[mid] | {"createdAt": data["createdAt"]})
+    print("PASS Prisma to T3 fixture, same author, thread, message IDs, text and reply")
+    return rows
+
+
+async def run(root, lab, project, prisma=None):
     keys = [Ed25519PrivateKey.generate() for _ in range(3)]
     src, signer, owner = keys
     for name, key in zip(("source", "signer"), keys):
@@ -77,6 +99,8 @@ async def run(root, lab, project):
         "plan": row("plan", json.dumps(plan, sort_keys=True), now),
         "reply": row("reply", "Approve this isolated fixture once.", now, "plan"),
     }
+    if prisma:
+        rows = from_prisma(prisma, rows)
     messages = root / "messages.json"
     messages.write_text(json.dumps(rows))
     adapter = source(root, src)
@@ -190,12 +214,15 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--replay"]:
         asyncio.run(replay(Path(sys.argv[2])))
     else:
-        project = sys.argv[1:] == ["--project-fixture"]
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--project-fixture", action="store_true")
+        parser.add_argument("--prisma", type=Path)
+        args = parser.parse_args()
         for failed in [False, True]:
             with TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 lab = Lab(root, failed)
                 try:
-                    asyncio.run(run(root, lab, project))
+                    asyncio.run(run(root, lab, args.project_fixture, args.prisma))
                 finally:
                     lab.close()

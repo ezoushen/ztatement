@@ -17,7 +17,7 @@ const { runAsTenant } = await import(db + "/src/database/row-security.ts");
 const { LocalKeyProvider } = await import(
   db + "/src/encryption/content-keys.ts"
 );
-const password = readFileSync(0, "utf8");
+const { password, pair } = JSON.parse(readFileSync(0, "utf8"));
 assert(/^[a-f0-9]{64}$/.test(password));
 const url = (login, pw) => `postgres://${login}:${pw}@${addr}/postgres`;
 const admin = new Client({ connectionString: url("postgres", password) });
@@ -40,11 +40,12 @@ const rls = policy.slice(
 const membership = migration("20270116000009_member_chat_row_security").split(
   "ALTER POLICY artifacts_tenant",
 )[0];
-const actor = { spaceId: "s", userId: "u" };
-const text = "fixture 自動驗證";
+const actor = { spaceId: "s", userId: "person" };
+const text = pair?.plan ?? "fixture 自動驗證";
+const reply = pair?.reply ?? "fixture 自動驗證";
 const blocks = [{ kind: "text", text }];
 const pin = {
-  messageId: "m",
+  messageId: "plan",
   bot: "b",
   group: "g",
   textSha256: createHash("sha256").update(text).digest("hex"),
@@ -66,7 +67,7 @@ try {
     const org = { organizationId: "o", createdAt };
     await t.user.create({
       data: {
-        id: "u",
+        id: "person",
         name: "Fixture",
         email: "u@example.test",
         emailVerified: false,
@@ -76,7 +77,7 @@ try {
       data: { id: "o", name: "Fixture", slug: "fixture", createdAt },
     });
     await t.member.create({
-      data: { ...org, id: "member", userId: "u", role: "member" },
+      data: { ...org, id: "member", userId: "person", role: "member" },
     });
     await t.space.create({ data: { ...org, id: "s", name: "Fixture" } });
     await t.spaceMember.create({ data: { ...org, ...actor, id: "sm" } });
@@ -91,18 +92,19 @@ try {
         data: { groupId: "g" + suffix, botId: "b" },
       });
       await t.thread.create({
-        data: { ...actor, id: "t" + suffix, groupId: "g" + suffix, createdAt },
+        data: { ...actor, id: "room" + suffix, groupId: "g" + suffix, createdAt },
       });
     }
     await t.thread.create({
-      data: { ...actor, id: "direct", memberUserId: "u", memberBotId: "b" },
+      data: { ...actor, id: "direct", memberUserId: "person", memberBotId: "b" },
     });
   });
   async function append(id, seq, userId, replyToMessageId = null) {
+    const blocks = [{ kind: "text", text: seq === 0 ? text : reply }];
     await write(async (t) => {
       const data = {
         id,
-        threadId: "t",
+        threadId: "room",
         role: "user",
         authorUserId: userId,
         blocks,
@@ -123,7 +125,7 @@ try {
         data: {
           spaceId: "s",
           botId: "b",
-          threadId: "t",
+          threadId: "room",
           seq,
           type: "thread.message.created",
           payload,
@@ -131,14 +133,14 @@ try {
         select: { id: true },
       });
       await t.thread.update({
-        where: { id: "t" },
+        where: { id: "room" },
         data: { nextEventSeq: seq + 1, nextMessageSeq: seq + 1 },
         select: { id: true },
       });
     });
   }
-  await append("m", 0, "u");
-  await append("r", 1, "u", "m");
+  await append("plan", 0, "person");
+  await append("reply", 1, "person", "plan");
   await append("peer", 2, "someone");
   const ciphertext = (
     await admin.query(
@@ -151,7 +153,8 @@ try {
       (r) =>
         r.payload.$sealed &&
         r.blocks[0].$sealed &&
-        !JSON.stringify(r).includes(text),
+        !JSON.stringify(r).includes(text) &&
+        !JSON.stringify(r).includes(reply),
     ),
   );
   console.log(
@@ -166,9 +169,9 @@ try {
     },
     wrap: async () => assert.fail("read side tried to wrap a key"),
   });
-  const host = { db: reader, space: "s", subject: "u" };
+  const host = { db: reader, space: "s", subject: "person" };
   const src = tenantSource(host);
-  const query = { op: "batch", thread: "t", group: "g", after: -1, through: 2 };
+  const query = { op: "batch", thread: "room", group: "g", after: -1, through: 2 };
   await runAsTenant(actor, async () => {
     assert.deepEqual(
       (await project(src, { op: "groups" })).map((t) => t.groupId),
@@ -177,10 +180,11 @@ try {
     const { events } = await project(src, query);
     assert.deepEqual(
       events.map((e) => e.payload.messageId),
-      ["m", "r"],
+      ["plan", "reply"],
     );
     assert.equal(events[0].payload.blocks[0].text, text);
-    assert.equal(events[1].payload.replyToMessageId, "m");
+    assert.equal(events[1].payload.replyToMessageId, "plan");
+    assert.equal(events[1].payload.blocks[0].text, reply);
     assert.equal(opens, 1);
     assert((await matchReference(host, pin)).matched);
     await assert.rejects(matchReference(host, { ...pin, bot: "other" }));
@@ -218,7 +222,7 @@ try {
         id: "peer-edit",
         spaceId: "s",
         botId: "b",
-        threadId: "t",
+        threadId: "room",
         seq: 3,
         type: "thread.message.updated",
         payload: { messageId: "peer", blocks },
@@ -226,7 +230,7 @@ try {
       select: { id: true },
     });
     await t.thread.update({
-      where: { id: "t" },
+      where: { id: "room" },
       data: { nextEventSeq: 4 },
       select: { id: true },
     });
