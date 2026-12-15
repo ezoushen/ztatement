@@ -205,3 +205,6 @@ it("non-default Space invite removes the new guest's default membership",async()
   expect(result.joined).toBe(true);
   expect([...entries.values()]).toEqual(["isolated"]);
 });
+  it.each(["retry", "rollback", "lost"])("write boundary %s", async (mode) => {
+    await sent("nonce-fixture", mode);
+  });

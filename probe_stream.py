@@ -63,7 +63,7 @@ async def watcher_check(root, cfg, repo):
                     ):
                         await invoke(c, "verify_observation", True, **(query | change))
     print(
-        "PASS cursor-only notice, history lacks author, Grok skill parsed, watcher receipt matched via three HTTPS SDK clients; unknown ID, wrong parent and digest denied"
+        "PASS Grok hooks and automations skipped, cursor-only notice, history lacks author, Grok skill parsed, watcher receipt matched via three HTTPS SDK clients; unknown ID, wrong parent and digest denied"
     )
 
 
@@ -145,10 +145,20 @@ with tempfile.TemporaryDirectory() as directory:
         "user: { findMany: vi.fn().mockResolvedValue([])",
         'user: { findMany: vi.fn().mockResolvedValue([{id:"user-1",name:"Fixture"}])',
     )
+    setup, call = case.split("    await sendThreadMessage(")
     driver = (
-        'import {sendThreadMessage} from "./thread-target.js";\nasync function sent(nonce:string){\n'
-        + case
-        + "\nexpect(tx.message.create.mock.calls[0][0].data.clientNonce).toBe(nonce); return tx.event.create.mock.calls[0][0].data; }\n"
+        'import {sendThreadMessage} from "./thread-target.js";\nasync function sent(nonce:string, mode="success"){\n'
+        + setup
+        + Path(__file__)
+        .with_name("probe_write.ts")
+        .read_text()
+        .replace(
+            "/* SEND */",
+            "sendThreadMessage("
+            + call.strip()
+            .replace("notify: vi.fn().mockResolvedValue(undefined)", "notify")
+            .replace("sandbox:", "analytics: {capture}, sandbox:"),
+        )
     )
     (tests / "probe.test.ts").write_text(
         prefix

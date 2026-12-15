@@ -220,17 +220,41 @@ try {
     seq: 1,
     textSha256: hash(original.blocks[0].text),
   };
-  const bytes = Buffer.from(
-    "personal-statement/1/rakazo-account-observation-v1\0" +
-      JSON.stringify(body),
-  );
-  const signature = sign(null, bytes, privateKey).toString("hex");
   const pinHex = Buffer.from(
     publicKey.export({ format: "jwk" }).x,
     "base64url",
   ).toString("hex");
+  // Proposed source-side outbox, exercised only in this disposable database.
+  // Stage a fresh encrypted event and its digest in one transaction.
+  sql(`CREATE TABLE outbox (event_id text PRIMARY KEY, body jsonb NOT NULL);
+       CREATE UNIQUE INDEX event_ids ON events(id);`);
+  const stage = `
+    INSERT INTO events SELECT 'new', "spaceId","threadId",type,payload FROM events WHERE id='e'
+      ON CONFLICT DO NOTHING;
+    INSERT INTO outbox VALUES ('new','${JSON.stringify(body)}') ON CONFLICT DO NOTHING;`;
+  const count =
+    "SELECT (SELECT count(*) FROM events WHERE id='new'), count(*) FROM outbox";
+  assert.equal(sql(`BEGIN; ${stage} ROLLBACK; ${count}`), "0|0");
+  assert.equal(
+    sql(`BEGIN; ${stage} COMMIT; BEGIN; ${stage} COMMIT; ${count}`),
+    "1|1",
+  );
+  const committed = JSON.parse(
+    sql("SELECT body FROM outbox WHERE event_id='new'"),
+  );
+  assert.deepEqual(committed, body);
+  const bytes = Buffer.from(
+    "personal-statement/1/rakazo-account-observation-v1\0" +
+      JSON.stringify(committed, Object.keys(committed).sort()),
+  );
+  const signature = sign(null, bytes, privateKey).toString("hex");
+
+  sql("DELETE FROM events WHERE id='new'");
+  console.log(
+    "PASS synthetic PG16 outbox: rollback leaves no event or digest, commit and retry leave one pair",
+  );
   execFileSync(".venv/bin/python", ["-IB", "projection_test.py", pinHex], {
-    input: JSON.stringify({ body, signature }),
+    input: JSON.stringify({ body: committed, signature }),
     stdio: ["pipe", "inherit", "inherit"],
   });
   // Plaintext control in this disposable lab only.

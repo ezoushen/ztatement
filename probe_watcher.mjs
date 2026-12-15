@@ -91,3 +91,14 @@ console.log(
     textSha256: hash(msg.text),
   }),
 );
+for (const dir of ["hooks", "automations"]) {
+  const parsed = parsePluginDirectory({
+    files: [...files, { path: dir + "/events.json", content: "{}" }],
+    resolvedSha: "a".repeat(40),
+  });
+  assert.ok(
+    parsed.skipped.some(
+      (entry) => entry.name === dir + "/" && entry.kind === "editor_only",
+    ),
+  );
+}
