@@ -18,3 +18,17 @@ Rakazo decides which bots can call MCP. A trusted event adapter independently su
 The local verifier is registered only for this project. Its fixture file must never be used in production. A live installation needs independently confirmed public pins outside the writable project and a trusted source and status channel. Do not treat these synthetic results as user instructions.
 
 See [evidence and limitations](REPORT.md).
+
+## Isolated Rakazo rehearsal
+
+Run `.venv/bin/python -IB source_test.py` and `.venv/bin/python -IB rehearsal.py` in addition to the baseline checks. The latter starts a signer over stdio, restarts it, exercises a fresh verifier and runs Git and HTTP in temporary directories. It replays the same request from another process and checks revocation after restarting the signer. No live Rakazo connection is needed.
+
+For the actual T3 project tools, start the current verifier once with the synthetic fixture. A process started before this version needs a fresh session. Run only one fixture writer at a time.
+
+1. Run `.venv/bin/python -IB rehearsal.py --project-fixture` in a terminal. It replaces the ignored project test public keys. The synthetic verifier reloads only key changes and discards pending challenges on rotation. Never use this writable fixture as a trust root.
+2. For each of the two cases, read the first JSON line as the statement and the second as its parent. Compare the parent to the expected local plan. Check that its RFC 8785 SHA-256 digest matches the signed context and its ID matches replyTo.
+3. Call `verify_statement` with the statement. Check the returned SID against the canonical source body digest. Paste the challenge into the terminal. Submit the printed status to `verify_status` on the same MCP connection within 30 seconds. Require active, matching SID, synthetic profile, account-only origin and both permission and presence flags false. A repeated status and a modified signature should each return DENIED.
+4. Return the verified SID at the terminal prompt. This is a manual test checkpoint. The local receiver separately enforces its policy, single-use record and fresh status for each action.
+5. After revocation and restart, call `verify_statement` again and relay its new challenge. The signed status must be inactive and `verify_status` must deny it. Repeat for the rollback case. Allow the process to exit to remove its temporary synthetic keys.
+
+The host provides RakazoSource with a lookup already scoped to an authenticated Space and consistent committed snapshot. The fixture uses Unix seconds, one plain text block, and host-supplied original and deleted flags. Only one level of unquoted reply to the same account in the same thread is supported. Bot-authored plans, selected passages, attachments and nested replies are excluded. The host must establish history and reject ambiguous records before projection.
