@@ -9,7 +9,7 @@ for role in source receiver; do
     if [[ $role == source ]]; then
         version=3.12
         lock=ops/source312.txt
-        receipt=evidence/space-reply.log
+        receipt=evidence/space-role.log
     else
         version=3.13
         lock="$stage/lock.txt"
