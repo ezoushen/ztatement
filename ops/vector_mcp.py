@@ -28,6 +28,7 @@ async def run():
             "group": "g",
             "thread": "t",
             "public": vector["public"],
+            "replica": True,
             "db": str(Path(folder) / "fixture.db"),
         }
         for proof in vector["proofs"][:2]:

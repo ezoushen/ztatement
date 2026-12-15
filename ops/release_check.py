@@ -25,7 +25,7 @@ from delivery import accept, listener, send, snapshot
 from observations import scope
 from space_watcher import binding
 from statements import digest
-from watcher_runtime import collect
+from watcher_runtime import collect, query
 
 BASE = {
     "space": "fixture",
@@ -36,11 +36,11 @@ BASE = {
 HOST = "127.0.0.1"
 
 
-def generate(folder):
+def generate(folder, feed=None):
     now = int(time.time())
     key = Ed25519PrivateKey.generate()
     public = key.public_key().public_bytes_raw().hex()
-    cfg = BASE | {"directory": str(folder), "activatedAt": now - 5, "public": public}
+    cfg = BASE | {"directory": str(folder), "activatedAt": now - 60, "public": public}
     row = {
         "threadId": "t",
         "groupId": "g",
@@ -71,10 +71,24 @@ def generate(folder):
         }
         return {"cursor": i, "events": [event]}
 
+    def socket_request(q):
+        return query(feed, q)
+
+    if feed:
+        try:
+            query(feed | {"uid": -1}, {"op": "groups"})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unexpected socket owner accepted")
     signed = []
     for i in range(3):
-        row["cursor"] = i
-        assert collect(cfg, key, row, request, now) == i
+        if feed:
+            (row,) = socket_request({"op": "groups"})
+            assert row["cursor"] == i
+        else:
+            row["cursor"] = i
+        assert collect(cfg, key, row, socket_request if feed else request, now) == i
         signed.append(snapshot(binding(cfg, row), key, now))
     assert [len(s["body"]["receipts"]) for s in signed] == [1, 2, 0]
     assert all("自動驗證".encode() not in p.read_bytes() for p in folder.glob("*.db"))
@@ -92,7 +106,7 @@ async def exercise(folder, data, identity):
     from central import build
 
     store = BASE | {"directory": str(folder), "public": data["public"]}
-    bound = store | {"group": "g", "thread": "t"}
+    bound = store | {"group": "g", "thread": "t", "replica": True}
     bound["db"] = str(folder / (scope(bound) + ".db"))
 
     def pair(name):
@@ -215,7 +229,12 @@ if __name__ == "__main__":
     role = Path("ROLE").read_text().strip()
     with TemporaryDirectory() as folder:
         if role == "source":
-            print(json.dumps(generate(Path(folder))))
+            feed = (
+                None
+                if len(sys.argv) == 1
+                else {"socket": sys.argv[1], "uid": os.geteuid()}
+            )
+            print(json.dumps(generate(Path(folder), feed)))
         else:
             assert role == "receiver"
             data = json.load(sys.stdin)

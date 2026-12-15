@@ -100,7 +100,11 @@ async def exercise(root):
             raise AssertionError("wrong pin")
         assert not ack and not list(dst.iterdir())
         await publish(cfg, key, req, ack)
-        assert sorted(ack.values()) == [2, 2]
+        assert sorted(item[0] for item in ack.values()) == [2, 2]
+        for name in ack:
+            ack[name] = (2, now - 60)
+        await publish(cfg, key, req, ack)
+        assert all(item[1] >= now for item in ack.values())
         groups[0]["cursor"] = 3
         await publish(cfg, key, req, {})
 

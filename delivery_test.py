@@ -121,7 +121,16 @@ async def run(root):
         await send(tls, first)
         await send(tls, first)
     store.db.close()
+    dest["replica"] = True
+    renewal_db = dest | {"db": str(root / "renew.db")}
+    accept(renewal_db, first, now)
     assert verify(dest, q, now)["observed"]
+    denied(verify, renewal_db, q, now + 121)
+    renewal = snapshot(src, key, now + 45)
+    accept(renewal_db, renewal, now + 45)
+    assert verify(renewal_db, q, now + 121)["observed"]
+    denied(accept, renewal_db, first, now + 46)
+    denied(verify, renewal_db, q, now + 166)
     token = token_hex(32)
     auth = {"t3": sha256(token.encode()).hexdigest(), "rakazo": token_hex(32)}
     with socket.socket() as sock:

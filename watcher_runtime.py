@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from delivery import MAX_BYTES, listener, send, snapshot, sweep
-from observations import scope
+from observations import FRESHNESS, scope
 from space_watcher import binding, sync_group
 from statements import require
 
@@ -73,6 +73,7 @@ def purge_all(directory, now):
 
 
 async def publish(cfg, key, request, ack):
+    issued = int(time.time())
     groups = await asyncio.to_thread(request, {"op": "groups"})
     require(isinstance(groups, list))
     errors = 0
@@ -84,24 +85,30 @@ async def publish(cfg, key, request, ack):
                 collect, cfg["store"], key, row, request, now
             )
             name = scope(bound)
-            if ack.get(name) == cursor:
+            previous = ack.get(name)
+            if (
+                previous
+                and previous[0] == cursor
+                and 0 <= issued - previous[1] < FRESHNESS // 2
+            ):
                 continue
-            signed = await asyncio.to_thread(snapshot, bound, key, int(time.time()))
+            signed = await asyncio.to_thread(snapshot, bound, key, issued)
             await send(cfg["tls"], signed)
-            ack[name] = cursor
+            ack[name] = (cursor, issued)
         except Exception:  # noqa: BLE001 - isolate groups, retry without exposing message data
             errors += 1
     require(not errors)
 
 
-async def source(cfg):
-    path = Path(cfg["signingKey"])
-    require(
-        path.is_absolute()
-        and stat.S_ISREG(path.lstat().st_mode)
-        and not path.stat().st_mode & 0o077
-    )
-    key = Ed25519PrivateKey.from_private_bytes(path.read_bytes())
+async def source(cfg, key=None):
+    if key is None:
+        path = Path(cfg["signingKey"])
+        require(
+            path.is_absolute()
+            and stat.S_ISREG(path.lstat().st_mode)
+            and not path.stat().st_mode & 0o077
+        )
+        key = Ed25519PrivateKey.from_private_bytes(path.read_bytes())
     require(key.public_key().public_bytes_raw().hex() == cfg["store"]["public"])
     ack = {}
     while True:
@@ -125,7 +132,11 @@ async def receiver(cfg):
 
     store = cfg["store"]
     endpoint = cfg["mcp"]
-    bound = store | {"group": endpoint["group"], "thread": endpoint["thread"]}
+    bound = store | {
+        "group": endpoint["group"],
+        "thread": endpoint["thread"],
+        "replica": True,
+    }
     bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
     tls = cfg["tls"]
     host = tls["bind"] + ":" + str(endpoint["port"])
@@ -148,7 +159,7 @@ async def receiver(cfg):
     require(server.started)
 
 
-async def serve(cfg):
+async def serve(cfg, key=None):
     store = cfg["store"]
     require(
         Path(store["directory"]).is_absolute() and Path(store["directory"]).is_dir()
@@ -156,10 +167,11 @@ async def serve(cfg):
     async with asyncio.TaskGroup() as tasks:
         cleaner = tasks.create_task(clean(store["directory"]))
         if cfg["role"] == "source":
-            await source(cfg)
+            await source(cfg, key)
         else:
             require(
                 cfg["role"] == "receiver"
+                and key is None
                 and "signingKey" not in cfg
                 and "key" not in store
                 and "db" not in store

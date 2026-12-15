@@ -41,7 +41,7 @@ def bundle(role, revision, vendor):
         files[path] = subprocess.check_output(["git", "show", revision + ":" + path])
         assert files[path] == Path(path).read_bytes()
     directive = (
-        "LoadCredential=observer.key:/etc/ztatement-space/observer.key"
+        "OpenFile=/etc/ztatement-space/observer.key:observer.key:read-only"
         if role == "source"
         else ""
     )

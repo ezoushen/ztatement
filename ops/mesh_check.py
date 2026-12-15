@@ -131,7 +131,7 @@ def check(role, addr, root):
         for _ in range(2):
             ack = {}
             asyncio.run(publish({"store": store, "tls": tls}, key, request, ack))
-            assert list(ack.values()) == [0]
+            assert [item[0] for item in ack.values()] == [0]
         print("PASS temporary source sent and retried", flush=True)
 
 

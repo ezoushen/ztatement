@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from statements import check, digest, require, seal
 
 TTL = 14 * 86400
+FRESHNESS = 120
 DOMAIN = "rakazo-account-observation-v1"
 ID = r"[a-zA-Z0-9_-]{1,192}"
 
@@ -141,6 +142,11 @@ def verify(cfg, args, now):
     require(set(args) == {"messageId", "replyTo", "textSha256"})
     uri = Path(cfg["db"]).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("BEGIN")
+        if cfg.get("replica"):
+            binding, issued = db.execute("SELECT binding,issued FROM replica").fetchone()
+            require(binding == digest([scope(cfg), cfg["public"]]))
+            require(-30 <= now - issued <= FRESHNESS)
         row = db.execute(
             "SELECT signed FROM receipts WHERE id=?", (args["messageId"],)
         ).fetchone()

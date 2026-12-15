@@ -12,10 +12,10 @@ UMask=0077
 WorkingDirectory=/opt/ztatement/space-v1/@REVISION@
 ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
 ExecStart=/usr/bin/python3 -IB /opt/ztatement/space-v1/@REVISION@/ops/launch.py
-LoadCredential=binding.json:/etc/ztatement-space/binding.json
-LoadCredential=local.pem:/etc/ztatement-space/local.pem
-LoadCredential=local.key:/etc/ztatement-space/local.key
-LoadCredential=peer.pem:/etc/ztatement-space/peer.pem
+OpenFile=/etc/ztatement-space/binding.json:binding.json:read-only
+OpenFile=/etc/ztatement-space/local.pem:local.pem:read-only
+OpenFile=/etc/ztatement-space/local.key:local.key:read-only
+OpenFile=/etc/ztatement-space/peer.pem:peer.pem:read-only
 @SOURCE@
 ProtectSystem=strict
 ProtectHome=yes

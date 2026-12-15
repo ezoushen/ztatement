@@ -11,7 +11,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from observations import DOMAIN, ID, TTL, scope
+from observations import DOMAIN, FRESHNESS, ID, TTL, scope
 from source_relay import peer, tls
 from statements import check, digest, require, seal
 
@@ -79,7 +79,7 @@ def accept(cfg, envelope, now):
         type(cursor) is int
         and cursor >= -1
         and type(body["issued"]) is int
-        and abs(now - body["issued"]) <= 120
+        and -30 <= now - body["issued"] <= FRESHNESS
     )
     require(type(body["receipts"]) is list)
     rows = []
@@ -114,15 +114,19 @@ def accept(cfg, envelope, now):
         db.execute("PRAGMA secure_delete=ON")
         db.execute("BEGIN IMMEDIATE")
         db.execute(
-            "CREATE TABLE IF NOT EXISTS replica(singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT, cursor INTEGER)"
+            "CREATE TABLE IF NOT EXISTS replica(singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT, cursor INTEGER, issued INTEGER)"
         )
         db.execute(
             "CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, expiry INTEGER, signed TEXT)"
         )
-        prior = db.execute("SELECT binding,cursor FROM replica").fetchone()
+        prior = db.execute("SELECT binding,cursor,issued FROM replica").fetchone()
         db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
         if prior:
-            require(prior[0] == binding and prior[1] <= cursor)
+            require(
+                prior[0] == binding
+                and prior[1] <= cursor
+                and prior[2] <= body["issued"]
+            )
             if prior[1] == cursor:
                 require(
                     db.execute(
@@ -130,10 +134,14 @@ def accept(cfg, envelope, now):
                     ).fetchall()
                     == sorted(rows)
                 )
+                db.execute("UPDATE replica SET issued=?", (body["issued"],))
                 return
         db.execute("DELETE FROM receipts")
         db.executemany("INSERT INTO receipts VALUES(?,?,?)", rows)
-        db.execute("INSERT OR REPLACE INTO replica VALUES(1,?,?)", (binding, cursor))
+        db.execute(
+            "INSERT OR REPLACE INTO replica VALUES(1,?,?,?)",
+            (binding, cursor, body["issued"]),
+        )
 
 
 def sweep(cfg, now):
