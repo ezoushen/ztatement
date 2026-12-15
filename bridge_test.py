@@ -5,13 +5,15 @@ import json
 import sys
 import time
 from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from committed_source import CommittedSource
+from committed_source import CommittedSource, project_snapshot
 from ct_signer import current
 from source_test import row
 from statements import check, digest, reference
@@ -34,12 +36,67 @@ def events(messages):
     return snapshot
 
 
+def fixture_records(snapshot):
+    bundle = []
+    for record, history in deepcopy(snapshot).values():
+        record.pop("original")
+        record.pop("deleted")
+        record["clientNonce"] = str(uuid4())
+        record["createdAt"] = (
+            datetime.fromtimestamp(record["createdAt"], UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+        bundle.append(
+            {"message": record, "history": history, "complete": True, "active": True}
+        )
+
+    return bundle
+
+
 async def run(root):
     now = int(time.time())
     key = Ed25519PrivateKey.generate()
     snapshot = events(
         [row("plan", "Exact plan", now), row("m", " Verify only.\n", now, "plan")]
     )
+
+    bundle = fixture_records(snapshot)
+
+    def project(records):
+        return project_snapshot(records, "m")
+
+    projected = project(bundle)
+    assert projected["m"][0]["createdAt"] == now
+    assert projected["plan"][0]["original"] is True
+    for index in (0, 1):
+        for field, value in (
+            ("complete", False),
+            ("active", False),
+            ("history", []),
+            (
+                "history",
+                bundle[index]["history"] + [{"type": "thread.message.updated"}],
+            ),
+            ("createdAt", "2026-01-01"),
+            ("clientNonce", "api:x"),
+            ("clientNonce", "messaging:relay"),
+            ("clientNonce", None),
+        ):
+            invalid = deepcopy(bundle)
+            target = (
+                invalid[index] if field in invalid[index] else invalid[index]["message"]
+            )
+            target[field] = value
+            try:
+                project(invalid)
+            except ValueError:
+                continue
+            raise AssertionError(field)
+    print(
+        "PASS scoped Rakazo projection, UTC, web nonce, missing history, restored edit, inactive row"
+    )
+    snapshot = projected
     state = deepcopy(snapshot)
 
     def read(space, thread, mid):

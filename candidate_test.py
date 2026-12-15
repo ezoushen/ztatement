@@ -13,8 +13,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-from bridge_test import events
-from committed_source import CommittedSource
+from bridge_test import events, fixture_records
+from committed_source import CommittedSource, project_snapshot
 from ct_signer import load_service
 from harness import connect
 from integration import invoke
@@ -119,11 +119,11 @@ async def run(root):
         "plan": row("plan", "Verify only", now),
         "msg": row("msg", "Local acceptance", now, "plan"),
     }
-    snapshot = events(rows.values())
+    records = fixture_records(events(rows.values()))
 
     def bridge(mid):
         return CommittedSource(
-            lambda *_: snapshot,
+            lambda *_: project_snapshot(records if mid == "msg" else records[:1], mid),
             source,
             pins["issuer"],
             "room",
@@ -146,6 +146,14 @@ async def run(root):
             ),
         }
 
+    approved = request(body)
+    revoked = seal(owner, "revoke", {"sid": sid})
+    if sys.argv[1:] == ["--attestor"]:
+        from owner_test import exercise
+
+        approved["approval"], revoked = exercise(
+            pins, owner, proof, bridge("plan").proof()
+        )
     mode = "live"
     previous = None
 
@@ -235,7 +243,7 @@ async def run(root):
                 await invoke(t, "verify_statement", True, statement=wrong)
                 await invoke(s, "sign", True, proof=request(other))
             assert previous is None
-            env = await invoke(s, "sign", proof=request(body))
+            env = await invoke(s, "sign", proof=approved)
             assert check(signer.public_key(), "statement", env)["sid"] == sid
             assert await invoke(s, "sign", proof=request(body)) == env
             second = bridge("plan").proof()["body"]
@@ -267,13 +275,11 @@ async def run(root):
             mode = "stale"
             await invoke(s, "status", True, sid=sid, challenge="1" * 64)
             mode = "live"
-            rows["plan"]["deleted"] = True
+            records[0]["active"] = False
             assert not (await status(s, "2" * 64))["body"]["active"]
-            rows["plan"]["deleted"] = False
+            records[0]["active"] = True
             await invoke(s, "revoke", True, proof=seal(source, "revoke", {"sid": sid}))
-            assert await invoke(
-                s, "revoke", proof=seal(owner, "revoke", {"sid": sid})
-            ) == {"revoked": True}
+            assert await invoke(s, "revoke", proof=revoked) == {"revoked": True}
     async with (
         await asyncio.start_unix_server(lookup, settings["current"]),
         connect("ct_signer.py", service) as s,
