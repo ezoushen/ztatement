@@ -13,10 +13,13 @@ from secrets import token_hex
 from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
 from central import build
-from central_test import certificate, client, https
+from central_test import certificate, https
 from delivery import listener
 from integration import invoke
 from observations import scope
@@ -82,11 +85,26 @@ async def check(root):
         sock.bind((host, 0))
         endpoint = host + ":" + str(sock.getsockname()[1])
         app = build(None, endpoint, auth, None, None, observations=bound)
-        ctx = ssl.create_default_context(cafile=str(receiver_dir / "server.pem"))
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=[
+                "-IB",
+                str(here / "ops/t3_transport.py"),
+                str(receiver_dir / "server.pem"),
+                tls["peer"],
+                str(sock.getsockname()[1]),
+            ],
+            env={"ZTATEMENT_SPACE_T3_AUTHORIZATION": "Bearer " + token},
+        )
         async with (
             https(receiver_dir, app, sock),
-            client("https://" + endpoint + "/mcp", token, ctx) as c,
+            stdio_client(params) as io,
+            ClientSession(*io) as c,
         ):
+            await c.initialize()
+            assert [tool.name for tool in (await c.list_tools()).tools] == [
+                "verify_observation"
+            ]
             for event in page["events"]:
                 p = event["payload"]
                 assert event["threadId"] == "room" and event["spaceId"] == "s"
@@ -123,7 +141,7 @@ async def check(root):
             for m in matched.values()
         )
     print(
-        "PASS PG16 encrypted rows -> Prisma tenant -> Unix socket -> two isolated stores -> pinned mTLS -> HTTPS MCP, exact root/reply and three denials"
+        "PASS PG16 encrypted rows -> Prisma tenant -> Unix socket -> two isolated stores -> pinned mTLS -> HTTPS MCP -> project stdio transport, exact root/reply and three denials"
     )
     return matched
 
