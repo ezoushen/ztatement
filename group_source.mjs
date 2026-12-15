@@ -209,6 +209,8 @@ export async function project({ space, subject, read }, q) {
             seq: true,
             blocks: true,
             replyToMessageId: true,
+            replyQuote: true,
+            replyQuotes: true,
           },
         })
       : [];
@@ -261,14 +263,21 @@ export async function project({ space, subject, read }, q) {
         !m ||
         m.seq !== p.seq ||
         !isDeepStrictEqual(m.blocks, p.blocks) ||
-        (p.replyToMessageId ?? null) !== m.replyToMessageId
+        (p.replyToMessageId ?? null) !== m.replyToMessageId ||
+        (p.replyQuote ?? null) !== (m.replyQuote ?? null)
       ) {
         events.push({ ...item, type: updated, payload: { messageId } });
         continue;
       }
       if (
-        p.replyQuote ||
-        p.replyQuotes ||
+        p.replyQuotes != null ||
+        m.replyQuotes != null ||
+        (!m.replyToMessageId && p.replyPreview !== undefined) ||
+        (p.replyQuote != null &&
+          (!m.replyToMessageId ||
+            typeof p.replyQuote !== "string" ||
+            !p.replyQuote ||
+            p.replyQuote !== p.replyPreview?.text)) ||
         p.blocks.length !== 1 ||
         p.blocks[0].kind !== "text" ||
         typeof p.blocks[0].text !== "string" ||

@@ -79,7 +79,8 @@ async def check(root):
     page = request(
         {"op": "batch", "group": "g", "thread": "room", "after": -1, "through": 2}
     )
-    assert [e["payload"]["messageId"] for e in page["events"]] == ["plan", "reply"]
+    plan_id, reply_id = sys.argv[1:]
+    assert [e["payload"]["messageId"] for e in page["events"]] == [plan_id, reply_id]
     matched = {}
     with socket.socket() as sock:
         sock.bind((host, 0))
@@ -111,7 +112,7 @@ async def check(root):
                 assert p["author"]["id"] == "person" and p["role"] == "user"
                 text = p["blocks"][0]["text"]
                 mid, parent = p["messageId"], p["replyToMessageId"]
-                assert parent == (None if mid == "plan" else "plan")
+                assert parent == (None if mid == plan_id else plan_id)
                 q = {
                     "messageId": mid,
                     "replyTo": parent or "",

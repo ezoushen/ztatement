@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
             repo,
             "archive",
             pin,
+            "apps/api/src",
+            "apps/api/package.json",
             "packages/db/src",
             "packages/db/prisma",
             "packages/db/package.json",
@@ -42,9 +44,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
     )
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(root, filter="data")
-    (db / "node_modules").symlink_to(
-        repo / "packages/db/node_modules", target_is_directory=True
-    )
+    for path in ["packages/db/node_modules", "apps/api/node_modules"]:
+        (root / path).symlink_to(repo / path, target_is_directory=True)
     env = {
         "PATH": os.environ["PATH"],
         "HOME": os.environ["HOME"],

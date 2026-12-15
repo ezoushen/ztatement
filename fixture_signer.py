@@ -30,13 +30,15 @@ async def serve(root):
         for name in ("source", "signer")
     ]
     adapter = source(root, source_key)
+    rows = json.loads((root / "messages.json").read_text())
+    (reply_id,) = [mid for mid, row in rows.items() if row["replyToMessageId"]]
     service = Signer(
         root / "sign.db",
         signer_key,
         source_key.public_key(),
         Ed25519PublicKey.from_public_bytes((root / "owner.pub").read_bytes()),
         ("lab", "person"),
-        lambda ref, sid: adapter.current("reply", ref, sid),
+        lambda ref, sid: adapter.current(reply_id, ref, sid),
     )
     server = build(service)
     async with stdio_server() as (read, write):

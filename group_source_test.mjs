@@ -105,6 +105,46 @@ const out = await project(source, q);
 assert.equal(out.events[0].payload.blocks[0].text, "first");
 assert.equal(out.events[1].type, "thread.cleared");
 assert.equal(out.cursor, 1);
+const preview = "parent text";
+const rootPayload = events[0].payload;
+const plainReply = {
+  ...rootPayload,
+  replyToMessageId: "parent",
+  replyQuote: preview,
+  replyPreview: { role: "user", text: preview },
+};
+events[0].payload = plainReply;
+row.replyToMessageId = "parent";
+row.replyQuote = preview;
+const projected = (await project(source, q)).events[0];
+assert.deepEqual(projected.payload, {
+  ...out.events[0].payload,
+  replyToMessageId: "parent",
+});
+assert(!JSON.stringify(projected).includes(preview));
+for (const patch of [
+  { replyQuote: "part" },
+  { replyToMessageId: "wrong" },
+  { replyPreview: { text: "different" } },
+  { replyQuotes: [{ messageId: "parent", quote: preview }] },
+  { replyPreview: null },
+]) {
+  events[0].payload = { ...plainReply, ...patch };
+  assert(
+    !(await project(source, q)).events.some((e) => e.type === events[0].type),
+  );
+}
+row.replyToMessageId = null;
+row.replyQuote = "";
+events[0].payload = { ...rootPayload, replyQuote: "", replyPreview: null };
+assert(
+  !(await project(source, q)).events.some((e) => e.type === events[0].type),
+);
+events[0].payload = rootPayload;
+row.replyQuote = null;
+console.log(
+  "PASS automatic reply preview retained only as a parent ID, altered, partial, missing and multiple quotes denied",
+);
 for (const patch of [
   { groupId: null },
   { memberUserId: "member" },

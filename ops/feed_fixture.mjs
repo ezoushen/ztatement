@@ -68,6 +68,8 @@ const db = {
             seq: 20 + cursor,
             blocks,
             replyToMessageId: cursor ? "m" : null,
+            replyQuote: cursor ? blocks[0].text : null,
+            replyQuotes: null,
           },
         ],
       },
@@ -88,6 +90,11 @@ const db = {
               role: "user",
               blocks,
               replyToMessageId: cursor === 1 ? "m" : null,
+              replyQuote: cursor === 1 ? blocks[0].text : undefined,
+              replyPreview:
+                cursor === 1
+                  ? { role: "user", text: blocks[0].text }
+                  : undefined,
             },
           },
         ],

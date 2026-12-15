@@ -75,9 +75,12 @@ def from_prisma(repo, expected):
     report, line = result.stdout.rstrip().rsplit("\n", 1)
     print(report, flush=True)
     rows = json.loads(line)
-    require(set(rows) == set(expected))
-    for mid, data in rows.items():
-        require(data == expected[mid] | {"createdAt": data["createdAt"]})
+    plan_id, reply_id = rows
+    require(rows[plan_id] == row(plan_id, pair["plan"], rows[plan_id]["createdAt"]))
+    require(
+        rows[reply_id]
+        == row(reply_id, pair["reply"], rows[reply_id]["createdAt"], plan_id)
+    )
     print("PASS Prisma to T3 fixture, same author, thread, message IDs, text and reply")
     return rows
 
@@ -101,12 +104,13 @@ async def run(root, lab, project, prisma=None):
     }
     if prisma:
         rows = from_prisma(prisma, rows)
+    plan_id, reply_id = rows
     messages = root / "messages.json"
     messages.write_text(json.dumps(rows))
     adapter = source(root, src)
-    proof = adapter.proof("reply")
+    proof = adapter.proof(reply_id)
     sid = digest(proof["body"])
-    parent = adapter.proof("plan")["body"]
+    parent = adapter.proof(plan_id)["body"]
 
     def policy(body):
         require(
@@ -117,7 +121,7 @@ async def run(root, lab, project, prisma=None):
             body["context"]
             == {
                 "origin": "account-only",
-                "replyTo": "plan",
+                "replyTo": plan_id,
                 "parentDigest": digest(parent),
             }
         )
@@ -160,7 +164,7 @@ async def run(root, lab, project, prisma=None):
             require(input("T3 verified SID> ").strip() == sid)
 
         messages.write_text(
-            json.dumps(rows | {"plan": rows["plan"] | {"deleted": True}})
+            json.dumps(rows | {plan_id: rows[plan_id] | {"deleted": True}})
         )
         assert not (await status(sid, "a" * 64))["body"]["active"]
         messages.write_text(json.dumps(rows))

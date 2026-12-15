@@ -12,7 +12,11 @@ import { matchReference } from "./reference_check.mjs";
 const [db, addr, python] = process.argv.slice(2);
 assert(/^127\.0\.0\.1:[0-9]+$/.test(addr));
 const { Client } = createRequire(db + "/package.json")("pg");
+const { sendThreadMessage } = await import(
+  db + "/../../apps/api/src/threads/thread-target.ts"
+);
 const { createDb } = await import(db + "/src/database/client.ts");
+const { clearThread } = await import(db + "/src/threads/events.ts");
 const { runAsTenant } = await import(db + "/src/database/row-security.ts");
 const { LocalKeyProvider } = await import(
   db + "/src/encryption/content-keys.ts"
@@ -45,7 +49,7 @@ const text = pair?.plan ?? "fixture 自動驗證";
 const reply = pair?.reply ?? "fixture 自動驗證";
 const blocks = [{ kind: "text", text }];
 const pin = {
-  messageId: "plan",
+  messageId: null,
   bot: "b",
   group: "g",
   textSha256: createHash("sha256").update(text).digest("hex"),
@@ -84,6 +88,9 @@ try {
     await t.bot.create({
       data: { ...actor, id: "b", name: "Test", color: "ink" },
     });
+    await t.bot.create({
+      data: { ...actor, id: "c", name: "Second", color: "ink" },
+    });
     for (const suffix of ["", "2"]) {
       await t.chatGroup.create({
         data: { ...actor, id: "g" + suffix, name: "Fixture" },
@@ -91,57 +98,94 @@ try {
       await t.chatGroupMember.create({
         data: { groupId: "g" + suffix, botId: "b" },
       });
+      await t.chatGroupMember.create({
+        data: { groupId: "g" + suffix, botId: "c" },
+      });
       await t.thread.create({
-        data: { ...actor, id: "room" + suffix, groupId: "g" + suffix, createdAt },
+        data: {
+          ...actor,
+          id: "room" + suffix,
+          groupId: "g" + suffix,
+          createdAt,
+        },
       });
     }
     await t.thread.create({
-      data: { ...actor, id: "direct", memberUserId: "person", memberBotId: "b" },
+      data: {
+        ...actor,
+        id: "direct",
+        memberUserId: "person",
+        memberBotId: "b",
+      },
     });
   });
-  async function append(id, seq, userId, replyToMessageId = null) {
-    const blocks = [{ kind: "text", text: seq === 0 ? text : reply }];
-    await write(async (t) => {
-      const data = {
-        id,
+  const notices = [];
+  const deps = {
+    prisma: writer,
+    jobs: { enqueue: async () => {} },
+    events: { notify: async (thread, seq) => notices.push([thread, seq]) },
+  };
+  const target = { kind: "group", threadId: "room", groupId: "g" };
+  async function send(input) {
+    const { seq } = await runAsTenant(actor, () =>
+      sendThreadMessage(deps, actor, target, input),
+    );
+    return write((tx) =>
+      tx.message.findFirstOrThrow({ where: { threadId: "room", seq } }),
+    );
+  }
+  const parent = await send({ text });
+  pin.messageId = parent.id;
+  const response = await send({
+    text: reply,
+    replyToMessageId: parent.id,
+    clientNonce: "api:test",
+  });
+  assert.equal(response.clientNonce, "api:test");
+  assert.equal(response.replyToMessageId, parent.id);
+  assert(response.replyQuote);
+  assert.deepEqual(notices, [
+    ["room", 0],
+    ["room", 1],
+  ]);
+  console.log(
+    "PASS pinned Rakazo sendThreadMessage committed a group post and a plain reply with automatic preview",
+  );
+  await write(async (tx) => {
+    await tx.message.create({
+      data: {
+        id: "peer",
         threadId: "room",
         role: "user",
-        authorUserId: userId,
+        authorUserId: "someone",
         blocks,
-        seq,
-        replyToMessageId,
-        clientNonce: seq === 1 ? "api:test" : null,
-      };
-      await t.message.create({ data, select: { id: true } });
-      const payload = {
-        messageId: id,
-        role: "user",
-        author: { id: userId },
-        blocks,
-        seq,
-        replyToMessageId,
-      };
-      await t.event.create({
-        data: {
-          spaceId: "s",
-          botId: "b",
-          threadId: "room",
-          seq,
-          type: "thread.message.created",
-          payload,
-        },
-        select: { id: true },
-      });
-      await t.thread.update({
-        where: { id: "room" },
-        data: { nextEventSeq: seq + 1, nextMessageSeq: seq + 1 },
-        select: { id: true },
-      });
+        seq: 2,
+      },
+      select: { id: true },
     });
-  }
-  await append("plan", 0, "person");
-  await append("reply", 1, "person", "plan");
-  await append("peer", 2, "someone");
+    await tx.event.create({
+      data: {
+        spaceId: "s",
+        botId: "b",
+        threadId: "room",
+        seq: 2,
+        type: "thread.message.created",
+        payload: {
+          messageId: "peer",
+          role: "user",
+          author: { id: "someone" },
+          blocks,
+          seq: 2,
+        },
+      },
+      select: { id: true },
+    });
+    await tx.thread.update({
+      where: { id: "room" },
+      data: { nextEventSeq: 3, nextMessageSeq: 3 },
+      select: { id: true },
+    });
+  });
   const ciphertext = (
     await admin.query(
       "SELECT m.blocks,e.payload FROM messages m INNER JOIN events e ON m.seq=e.seq",
@@ -171,7 +215,13 @@ try {
   });
   const host = { db: reader, space: "s", subject: "person" };
   const src = tenantSource(host);
-  const query = { op: "batch", thread: "room", group: "g", after: -1, through: 2 };
+  const query = {
+    op: "batch",
+    thread: "room",
+    group: "g",
+    after: -1,
+    through: 2,
+  };
   await runAsTenant(actor, async () => {
     assert.deepEqual(
       (await project(src, { op: "groups" })).map((t) => t.groupId),
@@ -180,10 +230,10 @@ try {
     const { events } = await project(src, query);
     assert.deepEqual(
       events.map((e) => e.payload.messageId),
-      ["plan", "reply"],
+      [parent.id, response.id],
     );
     assert.equal(events[0].payload.blocks[0].text, text);
-    assert.equal(events[1].payload.replyToMessageId, "plan");
+    assert.equal(events[1].payload.replyToMessageId, parent.id);
     assert.equal(events[1].payload.blocks[0].text, reply);
     assert.equal(opens, 1);
     assert((await matchReference(host, pin)).matched);
@@ -202,10 +252,14 @@ try {
     const test = fileURLToPath(
       new URL("./probe_prisma_flow.py", import.meta.url),
     );
-    const { stdout } = await promisify(execFile)(python, ["-IB", test], {
-      cwd: folder,
-      timeout: 20000,
-    });
+    const { stdout } = await promisify(execFile)(
+      python,
+      ["-IB", test, parent.id, response.id],
+      {
+        cwd: folder,
+        timeout: 20000,
+      },
+    );
     process.stdout.write(stdout);
   } finally {
     server.close();
@@ -245,6 +299,37 @@ try {
       [{ messageId: "peer" }],
     );
   });
+  const partial = await send({
+    text: "selection",
+    replyToMessageId: parent.id,
+    replyQuote: text.slice(0, 7),
+  });
+  assert.equal(partial.replyQuote, text.slice(0, 7));
+  const missing = await send({ text: "missing", replyToMessageId: "absent" });
+  assert.equal(missing.replyQuote, "");
+  await runAsTenant(actor, async () => {
+    const result = await project(src, { ...query, after: 3, through: 5 });
+    assert.deepEqual(result, { events: [], cursor: 5 });
+    const { event } = await clearThread(writer, {
+      spaceId: "s",
+      threadId: "room",
+      groupId: "g",
+      botId: "b",
+    });
+    const cleared = await project(src, {
+      ...query,
+      after: 2,
+      through: event.seq,
+    });
+    assert.deepEqual(
+      cleared.events.map((e) => e.type),
+      ["thread.cleared"],
+    );
+    await assert.rejects(matchReference(host, pin));
+  });
+  console.log(
+    "PASS pinned group sends filtered partial and missing parents, clearThread invalidation delivered and reference denied",
+  );
   await admin.query(`UPDATE chat_groups SET "archivedAt"=now() WHERE id='g2'`);
   assert.deepEqual(
     (await runAsTenant(actor, () => project(src, { op: "groups" }))).map(
