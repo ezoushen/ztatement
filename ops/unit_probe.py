@@ -1,5 +1,6 @@
 """Boot the staged launcher with ephemeral, root-only inputs and loopback endpoints."""
 
+import asyncio
 import hashlib
 import http.client
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -25,8 +27,14 @@ def check(role, rev, manifest):
     subprocess.run(["sha256sum", "--quiet", "-c", "MANIFEST"], cwd=release, check=True)
     assert (release / "ROLE").read_text().strip() == role
     assert not os.path.lexists("/etc/ztatement-space/binding.json")
-    sys.path.insert(0, str(release / "vendor"))
+    sys.path[:0] = [str(release), str(release / "vendor")]
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from delivery import SNAPSHOT, destination, send
+    from observations import DOMAIN, scope
+    from source_relay import tls
+    from statements import check as verify_signature
+    from statements import digest, seal
 
     os.umask(0o077)
     unit = (release / "ztatement-space.service").read_text()
@@ -34,6 +42,7 @@ def check(role, rev, manifest):
     with (
         tempfile.TemporaryDirectory(dir="/run") as folder,
         socket.socket(socket.AF_UNIX) as feed,
+        socket.socket() as wire,
     ):
         root = Path(folder)
         subprocess.run(
@@ -63,6 +72,7 @@ def check(role, rev, manifest):
         )
         (root / "peer.pem").write_bytes((root / "local.pem").read_bytes())
         private = Ed25519PrivateKey.generate()
+        wire.bind(("127.0.0.1", 0))
         cfg = {
             "revision": rev,
             "role": role,
@@ -74,31 +84,62 @@ def check(role, rev, manifest):
                 "audience": "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001",
             },
             "tls": {
-                "port": 0,
+                "port": wire.getsockname()[1],
                 "peer": hashlib.sha256(
                     ssl.PEM_cert_to_DER_cert((root / "peer.pem").read_text())
                 ).hexdigest(),
             },
         }
+        loopback = cfg["tls"] | {
+            "cert": str(root / "local.pem"),
+            "ca": str(root / "peer.pem"),
+            "key": str(root / "local.key"),
+            "host": "127.0.0.1",
+        }
+        now = int(time.time())
+        text = "temporary unit fixture"
+        args = {
+            "messageId": "sample",
+            "replyTo": "",
+            "textSha256": hashlib.sha256(text.encode()).hexdigest(),
+        }
+        store = cfg["store"]
+        bound = scope(store | {"thread": "t", "group": "g"})
+        proof = seal(private, DOMAIN, args | {"created": now, "seq": 0, "scope": bound})
+        expected = {
+            "scope": bound,
+            "thread": "t",
+            "group": "g",
+            "destination": destination(store),
+            "cursor": 0,
+            "receipts": [proof],
+        }
         if role == "source":
+            wire.settimeout(4)
+            wire.listen()
             (root / "observer.key").write_bytes(private.private_bytes_raw())
             path = root / "feed.sock"
             feed.bind(str(path))
             feed.settimeout(19)
             feed.listen()
             cfg["feed"] = {"socket": str(path), "uid": 0}
-            cfg["store"]["activatedAt"] = int(time.time()) - 1
+            cfg["store"]["activatedAt"] = now - 60
             cfg["tls"]["host"] = "127.0.0.1"
         else:
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
+            wire.close()
+            token = secrets.token_hex(32)
             cfg["tls"]["bind"] = "127.0.0.1"
             cfg["mcp"] = {
                 "port": port,
-                "auth": {n: secrets.token_hex(32) for n in ("t3", "rakazo")},
-                "group": "fixture",
-                "thread": "fixture",
+                "auth": {
+                    "t3": hashlib.sha256(token.encode()).hexdigest(),
+                    "rakazo": secrets.token_hex(32),
+                },
+                "group": "g",
+                "thread": "t",
             }
         binding = root / "binding.json"
         binding.write_text(json.dumps(cfg))
@@ -172,16 +213,63 @@ def check(role, rev, manifest):
                     path.chmod(0o660)
                     os.chown(root, 0, gid)
                     root.chmod(0o750)
-                    with feed.accept()[0] as client:
-                        client.settimeout(2)
-                        peer = client.getsockopt(
-                            socket.SOL_SOCKET, socket.SO_PEERCRED, 12
-                        )
-                        assert struct.unpack("3i", peer)[1:] == (uid, gid)
-                        assert json.loads(client.recv(512)) == {"op": "groups"}
-                        client.sendall(b"[]\n")
+                    row = {
+                        "threadId": "t",
+                        "groupId": "g",
+                        "spaceId": store["space"],
+                        "memberUserId": None,
+                        "botId": None,
+                        "threadCreatedAt": now - 2,
+                        "cursor": 0,
+                    }
+                    event = {
+                        "spaceId": store["space"],
+                        "threadId": "t",
+                        "seq": 0,
+                        "type": "thread.message.created",
+                        "createdAt": datetime.fromtimestamp(now, UTC).isoformat(),
+                        "payload": {
+                            "author": {"id": store["subject"]},
+                            "role": "user",
+                            "messageId": "sample",
+                            "blocks": [{"kind": "text", "text": text}],
+                        },
+                    }
+                    batch = {
+                        "op": "batch",
+                        "thread": "t",
+                        "group": "g",
+                        "after": -1,
+                        "through": 0,
+                    }
+                    for request, result in (
+                        ({"op": "groups"}, [row]),
+                        (batch, {"cursor": 0, "events": [event]}),
+                    ):
+                        with feed.accept()[0] as client:
+                            client.settimeout(2)
+                            peer = client.getsockopt(
+                                socket.SOL_SOCKET, socket.SO_PEERCRED, 12
+                            )
+                            assert struct.unpack("3i", peer)[1:] == (uid, gid)
+                            with client.makefile("rb") as stream:
+                                assert json.loads(stream.readline(512)) == request
+                            client.sendall(json.dumps(result).encode() + b"\n")
+                    with wire.accept()[0] as raw:
+                        raw.settimeout(3)
+                        with tls(loopback, True).wrap_socket(
+                            raw, server_side=True
+                        ) as conn:
+                            with conn.makefile("rb") as stream:
+                                envelope = json.loads(stream.readline(4096))
+                            body = verify_signature(
+                                private.public_key(), SNAPSHOT, envelope
+                            )
+                            assert now <= body["issued"] <= int(time.time())
+                            assert body == expected | {"issued": body["issued"]}
+                            conn.sendall(digest(envelope).encode() + b"\n")
                     print(
-                        "PASS private 0750 directory and 0660 socket, dynamic client UID and GID verified"
+                        "PASS 0750 directory, 0660 socket, dynamic UID and GID, synthetic event to signed mTLS snapshot"
                     )
                 else:
                     ctx = ssl.create_default_context(cafile=str(root / "local.pem"))
@@ -200,6 +288,45 @@ def check(role, rev, manifest):
                             conn.close()
                     else:
                         raise RuntimeError("listener not ready")
+                    signed = seal(
+                        private, SNAPSHOT, expected | {"issued": int(time.time())}
+                    )
+                    asyncio.run(send(loopback, signed))
+                    headers = {
+                        "Authorization": "Bearer " + token,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                    }
+                    for query in (args, args | {"replyTo": "other"}):
+                        request = {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "verify_observation",
+                                "arguments": query,
+                            },
+                        }
+                        try:
+                            conn.request("POST", "/mcp", json.dumps(request), headers)
+                            reply = json.load(conn.getresponse())["result"]
+                            if query != args:
+                                assert reply["isError"]
+                            else:
+                                result = json.loads(reply["content"][0]["text"])
+                                assert (
+                                    result["observed"]
+                                    and result["origin"] == "account-only"
+                                )
+                                assert (
+                                    not result["executionGranted"]
+                                    and not result["humanPresenceProved"]
+                                )
+                        finally:
+                            conn.close()
+                    print(
+                        "PASS mTLS to dynamic receiver, authenticated HTTPS MCP match, wrong parent denied"
+                    )
                 assert service.poll() is None
             finally:
                 if role == "source":
