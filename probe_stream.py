@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory() as directory:
     ]
     helper = (
         helper.replace("isDeploymentOwner: true", "isDeploymentOwner: false")
+        .replace('userId: "user-1"', 'userId: "collector-1"')
         .replace(
             "      bot: {",
             """      chatGroup: {findFirst: vi.fn(async ({where}) => {
@@ -96,7 +97,7 @@ with tempfile.TemporaryDirectory() as directory:
         "subject": "user-1",
         "group": "group-1",
         "thread": "thread-1",
-        "startCursor": 7,
+        "collector": "collector-1",
         "key": str(private),
         "db": str(root / "db"),
         "public": key.public_key().public_bytes_raw().hex(),

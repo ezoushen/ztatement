@@ -5,12 +5,25 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isAbsolute } from "node:path";
 
+export async function checkAccount(client, { group, thread, space, subject, collector }) {
+  if (![group, thread, space, subject, collector].every(
+    id => typeof id === "string" && /^[A-Za-z0-9_-]{1,192}$/.test(id)
+  )) throw Error("Incomplete account binding");
+  const me = await client.me();
+  if (!collector || collector === subject || me.userId !== collector ||
+      me.spaceId !== space || me.isAdmin !== false || me.isDeploymentOwner !== false)
+    throw Error("Collector identity mismatch");
+  const head = await client.threads.head({groupId: group});
+  if (head.threadId !== thread || !Number.isSafeInteger(head.cursor) || head.cursor < -1) throw Error("Group binding changed");
+  return head.cursor;
+}
+
 export async function followAccount(client, python, config) {
   if (!isAbsolute(config) || !isAbsolute(python)) throw Error("Absolute paths required");
-  const { group, thread, space, subject } = JSON.parse(readFileSync(config, "utf8"));
-  const head = await client.threads.head({groupId: group});
-  if (head.threadId !== thread) throw Error("Group binding changed");
-  const child = spawn(python, ["-IB", fileURLToPath(new URL("./observations.py", import.meta.url)), config],
+  const binding = JSON.parse(readFileSync(config, "utf8"));
+  const { group, thread, space, subject } = binding;
+  const start = await checkAccount(client, binding);
+  const child = spawn(python, ["-IB", fileURLToPath(new URL("./observations.py", import.meta.url)), config, String(start)],
     { stdio: ["pipe", "pipe", "ignore"], env: {} });
   const closed = new Promise(resolve => {
     child.once("error", () => resolve(-1));
@@ -24,12 +37,14 @@ export async function followAccount(client, python, config) {
     return Number(line.value);
   }
   try {
-    const cursor = await ack();
+    let cursor = await ack();
+    if (cursor > start) throw Error("Group cursor moved backwards");
     const stream = await client.threads.subscribe({groupId: group, cursor});
     for await (const frame of stream) {
       const {spaceId, threadId, seq, type, createdAt, payload} = frame;
       if (spaceId !== space || threadId !== thread) throw Error("Scope mismatch");
       if (type === "heartbeat") continue;
+      if (!Number.isSafeInteger(seq) || seq <= cursor) throw Error("Unexpected sequence");
       const event = {spaceId, threadId, seq, type, createdAt};
       if (type === "thread.message.created" && payload.role === "user" &&
           payload.author?.id === subject && payload.botId == null) {
@@ -42,7 +57,8 @@ export async function followAccount(client, python, config) {
         event.type = "skip";
       }
       child.stdin.write(JSON.stringify(event)+"\n");
-      if (await ack() < seq) throw Error("Uncommitted event");
+      cursor = await ack();
+      if (cursor !== seq) throw Error("Uncommitted event");
     }
   } finally {
     child.stdin.end();

@@ -25,6 +25,7 @@ async def run(root):
     now = int(time.time())
     key = Ed25519PrivateKey.generate()
     cfg = {
+        "collector": "collector-1",
         "startCursor": 0,
         "space": "workspace-1",
         "thread": "thread-1",

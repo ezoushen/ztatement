@@ -45,7 +45,7 @@ class Store:
         CREATE INDEX IF NOT EXISTS by_parent ON receipts(parent);
         CREATE INDEX IF NOT EXISTS by_expiry ON receipts(expiry);
         """)
-        binding = digest([scope(cfg), cfg["public"]])
+        binding = digest([scope(cfg), cfg["public"], cfg["collector"]])
         start = cfg["startCursor"]
         require(type(start) is int and start >= -1)
         with self.db:
@@ -209,7 +209,11 @@ async def collect(cfg):
         and not path.is_symlink()
         and not path.stat().st_mode & 0o077
     )
-    store = Store(cfg, Ed25519PrivateKey.from_private_bytes(path.read_bytes()))
+    require("startCursor" not in cfg and cfg["collector"] != cfg["subject"])
+    store = Store(
+        cfg | {"startCursor": int(sys.argv[2])},
+        Ed25519PrivateKey.from_private_bytes(path.read_bytes()),
+    )
     reader = asyncio.StreamReader(limit=1048576)
     await asyncio.get_running_loop().connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer

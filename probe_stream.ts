@@ -1,3 +1,24 @@
+  const identity={userId:"collector-1",spaceId:"workspace-1",isAdmin:false,isDeploymentOwner:false};
+  it("preflight checks only dedicated identity and the pinned group head",async()=>{
+    const {checkAccount}=await import("../../../../account_feed.mjs");
+    const head=vi.fn(async()=>({threadId:"thread-1",cursor:42}));
+    const subscribe=vi.fn();
+    const binding={group:"group-1",thread:"thread-1",space:"workspace-1",subject:"user-1",collector:"collector-1"};
+    const client={me:async()=>identity,threads:{head,subscribe}};
+    expect(await checkAccount(client,binding)).toBe(42);
+    await expect(checkAccount(client,{...binding,subject:"collector-1"})).rejects.toThrow();
+    expect(head).toHaveBeenCalledExactlyOnceWith({groupId:"group-1"});
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+  it("rejects a personal, wrong Space or elevated login before group lookup",async()=>{
+    const {followAccount}=await import("../../../../account_feed.mjs");
+    const head=vi.fn();
+    for(const patch of [{userId:"user-1"},{userId:"other"},{spaceId:"other"},{isAdmin:true},{isDeploymentOwner:true}]){
+      await expect(followAccount({me:async()=>({...identity,...patch}),threads:{head}},
+        process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json")).rejects.toThrow("Collector identity mismatch");
+    }
+    expect(head).not.toHaveBeenCalled();
+  });
   it("group stream delivers own and other accounts, bot, edit and reply", async () => {
     const {client, emit, deps, stillAuthorized}=threadStream();
     const stream=await client.threads.subscribe({groupId:"group-1",cursor:7});
@@ -20,7 +41,7 @@
     const {client, emit}=threadStream();
     const event=await sent("api:05ed60b2-64a6-42e7-82b2-07d7fc693faf");
     const observed:number[]=[];
-    const bounded={threads:{head:async()=>({threadId:"thread-1"}),subscribe:async function* (input){
+    const bounded={me:async()=>identity,threads:{head:async()=>({threadId:"thread-1",cursor:observed.length?12:7}),subscribe:async function* (input){
       observed.push(input.cursor);
       if (input.cursor!==7) return;
       const stream=await client.threads.subscribe(input);
@@ -29,6 +50,10 @@
       await stream.return();
     }}};
     for(let i=0;i<2;i++) await followAccount(bounded,process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json");
+    expect(observed).toEqual([7,8]);
+    bounded.threads.head=async()=>({threadId:"thread-1",cursor:6});
+    await expect(followAccount(bounded,process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json"))
+      .rejects.toThrow("Group cursor moved backwards");
     expect(observed).toEqual([7,8]);
   });
   it("same non-owner actor reaches both active groups in its Space", async()=>{
@@ -52,7 +77,7 @@
   it("mismatched group head stops before any subscription",async()=>{
     const {followAccount}=await import("../../../../account_feed.mjs");
     const subscribe=vi.fn();
-    await expect(followAccount({threads:{head:async()=>({threadId:"thread-2"}),subscribe}},
+    await expect(followAccount({me:async()=>identity,threads:{head:async()=>({threadId:"thread-2",cursor:7}),subscribe}},
       process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json")).rejects.toThrow("Group binding changed");
     expect(subscribe).not.toHaveBeenCalled();
   });
