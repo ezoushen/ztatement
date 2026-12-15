@@ -43,16 +43,27 @@ with tempfile.TemporaryDirectory() as directory:
             '  it("stops delivering a busy thread'
         )
     ]
-    helper = helper.replace(
-        "      bot: {",
-        """      chatGroup: {findFirst: vi.fn(async ({where}) => {
-        if (where.id!=="group-1" || where.spaceId!=="workspace-1" || where.archivedAt!==null) return null;
-        return {id:"group-1",name:"demo",thread:{id:"thread-1"},members:[1,2,3].map(i=>({bot:{id:"bot-"+i,name:"demo",avatarSet:null}}))};
+    helper = (
+        helper.replace("isDeploymentOwner: true", "isDeploymentOwner: false")
+        .replace(
+            "      bot: {",
+            """      chatGroup: {findFirst: vi.fn(async ({where}) => {
+        expect(Object.keys(where).sort()).toEqual(["archivedAt","id","spaceId"]);
+        const groups = [
+          {id:"group-1",spaceId:"workspace-1",thread:"thread-1"},
+          {id:"group-2",spaceId:"workspace-1",thread:"thread-2"},
+          {id:"group-3",spaceId:"workspace-2",thread:"thread-3"},
+        ];
+        const group=groups.find(g=>g.id===where.id && g.spaceId===where.spaceId);
+        if (!group || where.archivedAt!==null) return null;
+        return {id:group.id,name:"demo",thread:{id:group.thread},members:[1,2,3].map(i=>({bot:{id:"bot-"+i,name:"demo",avatarSet:null}}))};
       })},
       bot: {""",
-    ).replace(
-        "return { client, emit, follow, stillAuthorized };",
-        "return { client, emit, follow, stillAuthorized, deps };",
+        )
+        .replace(
+            "return { client, emit, follow, stillAuthorized };",
+            "return { client, emit, follow, stillAuthorized, deps };",
+        )
     )
     send = (tests / "thread-target.test.ts").read_text()
     case = send[

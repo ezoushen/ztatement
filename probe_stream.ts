@@ -31,6 +31,31 @@
     for(let i=0;i<2;i++) await followAccount(bounded,process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json");
     expect(observed).toEqual([7,8]);
   });
+  it("same non-owner actor reaches both active groups in its Space", async()=>{
+    const {client,emit,deps}=threadStream();
+    for(const i of [1,2]){
+      const stream=await client.threads.subscribe({groupId:"group-"+i,cursor:7});
+      emit(8,"fixture",{threadId:"thread-"+i});
+      expect((await stream.next()).value.threadId).toBe("thread-"+i);
+      expect(deps.events.follow).toHaveBeenLastCalledWith("thread-"+i,7,expect.anything());
+      await stream.return();
+    }
+  });
+  it("other Space group never reaches the event source",async()=>{
+    const {client,deps}=threadStream();
+    await expect((async()=>{
+      const stream=await client.threads.subscribe({groupId:"group-3",cursor:7});
+      await stream.next();
+    })()).rejects.toThrow();
+    expect(deps.events.follow).not.toHaveBeenCalled();
+  });
+  it("mismatched group head stops before any subscription",async()=>{
+    const {followAccount}=await import("../../../../account_feed.mjs");
+    const subscribe=vi.fn();
+    await expect(followAccount({threads:{head:async()=>({threadId:"thread-2"}),subscribe}},
+      process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json")).rejects.toThrow("Group binding changed");
+    expect(subscribe).not.toHaveBeenCalled();
+  });
   it("denies a missing actor",async()=>{
     const {deps}=threadStream();
     const client=createRouterClient(createRouter(deps),{context:{actor:null}});
@@ -50,3 +75,41 @@
     expect(a.payload).not.toHaveProperty("clientNonce");
     expect(a.payload).not.toHaveProperty("keyId");
   });
+
+it("non-default Space invite removes the new guest's default membership",async()=>{
+  const {acceptSpaceInvite}=await import("../../../../packages/db/src/spaces/space-invites.ts");
+  const entries=new Map<string,string>();
+  const tx={
+    $queryRaw:vi.fn(async()=>[{allowedDomains:[]}]),
+    spaceInvite:{
+      findUnique:async()=>({id:"fixture",spaceId:"isolated",acceptedAt:null,
+        expiresAt:new Date(Date.now()+60000),
+        space:{organizationId:"org",isDefault:false,organization:{allowedDomains:[]}}}),
+      updateMany:async()=>({count:1}),
+    },
+    space:{findUnique:async()=>({deletingAt:null,pausedAt:null})},
+    member:{
+      findUnique:async()=>null,
+      create:async({data})=>{
+        // Simulate the default membership inserted by the organization trigger.
+        entries.set("default-space-member:"+data.id,"default");
+      },
+    },
+    spaceMember:{
+      findUnique:async()=>null,
+      deleteMany:async({where})=>{
+        expect(where.userId).toBe("collector");
+        expect(entries.delete(where.id)).toBe(true);
+      },
+      upsert:async({create})=>{
+        expect(create.role).toBe("member");
+        expect(create.userId).toBe("collector");
+        entries.set(create.id,create.spaceId);
+      },
+    },
+  };
+  const result=await acceptSpaceInvite({$transaction:fn=>fn(tx)} as never,
+    {token:"fixture",userId:"collector",requireVerifiedEmail:true});
+  expect(result.joined).toBe(true);
+  expect([...entries.values()]).toEqual(["isolated"]);
+});
