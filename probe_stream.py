@@ -66,6 +66,15 @@ with tempfile.TemporaryDirectory() as directory:
             "return { client, emit, follow, stillAuthorized, deps };",
         )
     )
+    # Run the upstream revocation cases against the same synthetic group.
+    revoked = original[
+        original.index('  it("stops delivering a busy thread') : original.index(
+            '  it("re-checks authorization before skipping'
+        )
+    ].replace('botId: "bot-1"', 'groupId: "group-1"')
+    (tests.parent / "bot-access/probe.test.ts").write_text(
+        Path(__file__).with_name("probe_delegation.ts").read_text()
+    )
     send = (tests / "thread-target.test.ts").read_text()
     case = send[
         send.index(
@@ -86,6 +95,7 @@ with tempfile.TemporaryDirectory() as directory:
         prefix
         + driver
         + helper
+        + revoked
         + Path(__file__).with_name("probe_stream.ts").read_text()
     )
     key = Ed25519PrivateKey.generate()
@@ -110,6 +120,9 @@ with tempfile.TemporaryDirectory() as directory:
             root / "node_modules/.bin/vitest",
             "run",
             "apps/api/src/threads/probe.test.ts",
+            "apps/api/src/bot-access/probe.test.ts",
+            "apps/api/src/bot-access/bot-access.test.ts",
+            "apps/api/src/bot-access/api-key-routes.test.ts",
             "--reporter=verbose",
         ],
         cwd=root,
