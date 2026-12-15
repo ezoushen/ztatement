@@ -46,7 +46,9 @@
       if (input.cursor!==7) return;
       const stream=await client.threads.subscribe(input);
       emit(8,"",{payload:event.payload});
-      yield (await stream.next()).value;
+      const frame=(await stream.next()).value;
+      yield frame;
+      yield frame;
       await stream.return();
     }}};
     for(let i=0;i<2;i++) await followAccount(bounded,process.env.FIXTURE_PYTHON,process.cwd()+"/fixture.json");

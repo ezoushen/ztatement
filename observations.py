@@ -28,8 +28,9 @@ ID = r"[a-zA-Z0-9_-]{1,192}"
 
 
 def scope(cfg):
-    values = {k: cfg[k] for k in ("space", "thread", "group", "subject")}
+    values = {k: cfg[k] for k in ("space", "thread", "group", "subject", "collector")}
     require(all(re.fullmatch(ID, v) for v in values.values()))
+    require(values["collector"] != values["subject"])
     return digest(values)
 
 
@@ -45,7 +46,7 @@ class Store:
         CREATE INDEX IF NOT EXISTS by_parent ON receipts(parent);
         CREATE INDEX IF NOT EXISTS by_expiry ON receipts(expiry);
         """)
-        binding = digest([scope(cfg), cfg["public"], cfg["collector"]])
+        binding = digest([scope(cfg), cfg["public"]])
         start = cfg["startCursor"]
         require(type(start) is int and start >= -1)
         with self.db:

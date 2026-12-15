@@ -81,6 +81,7 @@ async def run(root):
         (cfg, query("api"), now),
         (cfg, q | {"textSha256": "0" * 64}, now),
         (cfg | {"subject": "other"}, q, now),
+        (cfg | {"collector": "other"}, q, now),
     ]:
         try:
             verify(config, args, clock)

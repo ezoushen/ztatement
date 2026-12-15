@@ -44,7 +44,8 @@ export async function followAccount(client, python, config) {
       const {spaceId, threadId, seq, type, createdAt, payload} = frame;
       if (spaceId !== space || threadId !== thread) throw Error("Scope mismatch");
       if (type === "heartbeat") continue;
-      if (!Number.isSafeInteger(seq) || seq <= cursor) throw Error("Unexpected sequence");
+      if (!Number.isSafeInteger(seq) || seq < 0) throw Error("Unexpected sequence");
+      if (seq <= cursor) continue;
       const event = {spaceId, threadId, seq, type, createdAt};
       if (type === "thread.message.created" && payload.role === "user" &&
           payload.author?.id === subject && payload.botId == null) {
