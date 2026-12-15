@@ -91,7 +91,7 @@ class RakazoSource:
         require(set(block) == {"kind", "text"} and block["kind"] == "text")
         return row | {"text": block["text"]}
 
-    def proof(self, mid):
+    def body(self, mid):
         row = self._message(mid)
         parent = row["replyToMessageId"]
         body = _account_body(row, **self.scope)
@@ -103,7 +103,10 @@ class RakazoSource:
             require(original["issued"] <= body["issued"])
             body["context"].update(replyTo=parent, parentDigest=digest(original))
         validate(body)
-        return seal(self.key, "source", body)
+        return body
+
+    def proof(self, mid):
+        return seal(self.key, "source", self.body(mid))
 
     def current(self, mid, ref, sid):
         try:

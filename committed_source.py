@@ -46,7 +46,7 @@ class CommittedSource:
         self.space, self.thread, self.bot = space, thread, bot
         self.subject, self.audience, self.mid = subject, audience, mid
 
-    def proof(self):
+    def messages(self):
         snapshot = self.read(self.space, self.thread, self.mid)
 
         def original(mid):
@@ -62,7 +62,7 @@ class CommittedSource:
             )
             require(
                 type(row["seq"]) is int
-                and row["seq"] > 0
+                and row["seq"] >= 0
                 and type(payload["seq"]) is int
             )
             require(all(payload[k] == row[k] for k in ("seq", "role", "blocks")))
@@ -76,7 +76,10 @@ class CommittedSource:
 
         return RakazoSource(
             original, self.key, self.space, self.subject, self.thread, self.audience
-        ).proof(self.mid)
+        )
+
+    def proof(self):
+        return self.messages().proof(self.mid)
 
     def status(self, query):
         require(type(query) is dict and set(query) == {"ref", "sid", "challenge"})

@@ -1,0 +1,141 @@
+// Host side only. The client must enforce read-only access, row scope and content decoding.
+import { createServer } from "node:net";
+import { lstatSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
+import { once } from "node:events";
+import { isDeepStrictEqual } from "node:util";
+
+const select = {
+  id: true,
+  threadId: true,
+  seq: true,
+  role: true,
+  blocks: true,
+  botId: true,
+  authorUserId: true,
+  clientNonce: true,
+  replyToMessageId: true,
+  replyQuote: true,
+  replyQuotes: true,
+  createdAt: true,
+};
+
+export function createProvider(pins, client, authorize) {
+  const scope = Object.freeze({ ...pins });
+  const { space, thread, bot, parent, reply, subject } = scope;
+  if (
+    ![space, thread, bot, parent, subject].every(
+      (v) => typeof v === "string" && v.length,
+    ) ||
+    !(
+      reply === null ||
+      (typeof reply === "string" && reply.length && reply !== parent)
+    )
+  ) {
+    throw new Error("Incomplete source scope");
+  }
+  async function read(tx, id, parentId) {
+    const message = await tx.message.findFirst({
+      where: {
+        id,
+        threadId: thread,
+        authorUserId: subject,
+        role: "user",
+        botId: null,
+        replyToMessageId: parentId,
+        thread: {
+          spaceId: space,
+          group: {
+            spaceId: space,
+            archivedAt: null,
+            members: {
+              some: { botId: bot, bot: { spaceId: space, archivedAt: null } },
+            },
+          },
+        },
+      },
+      select,
+    });
+    if (!message) throw new Error("Missing row");
+    // Do not filter by bot: an edit routed to a different bot must also deny.
+    const history = await tx.event.findMany({
+      where: {
+        threadId: thread,
+        spaceId: space,
+        type: { startsWith: "thread.message." },
+        payload: { path: ["messageId"], equals: id },
+      },
+      select: {
+        spaceId: true,
+        threadId: true,
+        botId: true,
+        type: true,
+        payload: true,
+      },
+      take: 2,
+    });
+    if (history.length !== 1 || history[0].type !== "thread.message.created") {
+      throw new Error("Ambiguous history");
+    }
+    return { message, history, active: true, complete: true };
+  }
+  async function respond(query) {
+    const { challenge, mode } = query;
+    if (
+      !isDeepStrictEqual(query, { challenge, mode, scope }) ||
+      typeof challenge !== "string" ||
+      !/^[0-9a-f]{64}$/.test(challenge) ||
+      !(mode === "parent" || (mode === "reply" && reply))
+    )
+      throw new Error("Invalid scope");
+    return client.$transaction(
+      async (tx) => {
+        const access = await authorize(tx, scope, mode);
+        if (access.authorized !== true || access.historyComplete !== true)
+          throw new Error("Denied");
+        const records = [await read(tx, parent, null)];
+        if (mode === "reply") records.push(await read(tx, reply, parent));
+        return { challenge, records };
+      },
+      { isolationLevel: "RepeatableRead", timeout: 1100, maxWait: 150 },
+    );
+  }
+  return (socket) => {
+    const timer = setTimeout(() => socket.destroy(), 1450);
+    socket.on("close", () => clearTimeout(timer));
+    socket.on("error", () => socket.destroy());
+    let input = "";
+    socket.setEncoding("utf8");
+    socket.on("data", async (chunk) => {
+      input += chunk;
+      if (input.length > 2048) return socket.destroy();
+      if (!input.includes("\n")) return;
+      socket.pause();
+      try {
+        const result = await respond(JSON.parse(input));
+        socket.end(JSON.stringify(result) + "\n");
+      } catch {
+        socket.destroy();
+      }
+    });
+  };
+}
+
+// Launch only in a dedicated process with a host-owned, message-scoped binding.
+export async function startProvider(path, scope, client, authorize) {
+  const dir = lstatSync(dirname(path));
+  if (
+    !isAbsolute(path) ||
+    !dir.isDirectory() ||
+    dir.uid !== process.getuid() ||
+    dir.mode & 0o077 ||
+    (process.umask() & 0o077) !== 0o077
+  ) {
+    throw new Error("Private runtime directory and umask required");
+  }
+  const server = createServer(createProvider(scope, client, authorize));
+  server.maxConnections = 2;
+  server.listen(path);
+  await once(server, "listening");
+  return server;
+}
