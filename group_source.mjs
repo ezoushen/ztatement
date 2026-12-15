@@ -20,9 +20,33 @@ export function tenantSource({ db, space, subject }) {
       db.$transaction(
         async (tx) => {
           await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+          // READ ONLY applies to this transaction. Also check the dedicated
+          // login's effective grants on the Rakazo schema before any decryption.
           const [state] = await tx.$queryRaw`
             SELECT current_setting('transaction_read_only') = 'on'
               AND current_setting('transaction_isolation') = 'repeatable read'
+              AND current_setting('default_transaction_read_only') = 'on'
+              AND current_user = session_user AND current_schema() = 'public'
+              AND NOT has_schema_privilege('public', 'CREATE')
+              AND EXISTS (
+                SELECT FROM pg_roles r WHERE r.rolname = current_user AND r.rolcanlogin
+                  AND (r.rolvaliduntil IS NULL OR r.rolvaliduntil > now())
+                  AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
+                    OR r.rolcreatedb OR r.rolreplication)
+                  AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
+              )
+              AND (
+                SELECT array_agg(relname::text ORDER BY relname::text COLLATE "C")
+                    FILTER (WHERE has_table_privilege(oid, 'SELECT'))
+                  = ARRAY['bots','chat_group_members','chat_groups','events','messages',
+                          'space_keys','space_members','spaces','threads']
+                  AND NOT bool_or(has_table_privilege(oid, 'DELETE,TRUNCATE,TRIGGER')
+                    OR has_any_column_privilege(oid, 'INSERT,UPDATE,REFERENCES')
+                    OR (NOT has_table_privilege(oid, 'SELECT')
+                      AND has_any_column_privilege(oid, 'SELECT')))
+                FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                  AND relkind IN ('r','p','v','m','f')
+              )
               AND current_setting('app.rls_bypass', true) = 'off'
               AND current_setting('app.space_id', true) = ${space}
               AND current_setting('app.user_id', true) = ${subject}

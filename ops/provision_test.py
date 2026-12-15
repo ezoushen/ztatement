@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import ssl
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +10,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parent),
     str(Path(__file__).resolve().parent.parent),
 ]
+from local_tls import check_local_tls, handshake
 from provision import prepare
 
 from source_relay import tls
@@ -48,20 +48,13 @@ def test(root):
     a = trial("source", "100.64.0.1")
     b = trial("receiver", "100.64.0.2")
     assert a["pin"] != b["pin"]
-    i, o = ssl.MemoryBIO(), ssl.MemoryBIO()
-    j, p = ssl.MemoryBIO(), ssl.MemoryBIO()
-    client = tls(a | {"ca": b["cert"]}, False).wrap_bio(
-        i, o, server_hostname="100.64.0.2"
+    check_local_tls(root / "source", "100.64.0.1", a["pin"])
+    check_local_tls(root / "receiver", "100.64.0.2", b["pin"])
+    client, server = handshake(
+        tls(a | {"ca": b["cert"]}, False),
+        tls(b | {"ca": a["cert"]}, True),
+        "100.64.0.2",
     )
-    server = tls(b | {"ca": a["cert"]}, True).wrap_bio(j, p, server_side=True)
-    for _ in range(10):
-        for side, out, other in ((client, o, j), (server, p, i)):
-            try:
-                side.do_handshake()
-            except ssl.SSLWantReadError:
-                pass
-            if out.pending:
-                other.write(out.read())
     for side, peer in ((client, b), (server, a)):
         assert side.version() == "TLSv1.3"
         assert hashlib.sha256(side.getpeercert(True)).hexdigest() == peer["pin"]

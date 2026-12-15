@@ -1,5 +1,6 @@
 import { readFileSync, mkdirSync } from "node:fs";
 import { execFile } from "node:child_process";
+import { createConnection } from "node:net";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { listen } from "./group_port.mjs";
@@ -222,6 +223,28 @@ try {
     after: -1,
     through: 2,
   };
+  const groups = () => runAsTenant(actor, () => project(src, { op: "groups" }));
+  assert.equal((await groups()).length, 2);
+  for (const excess of [
+    "DELETE ON events",
+    "UPDATE (blocks) ON messages",
+    'SELECT ON "user"',
+    'SELECT (email) ON "user"',
+    "CREATE ON SCHEMA public",
+    "pg_read_all_data",
+  ]) {
+    await admin.query(`GRANT ${excess} TO fixture_reader`);
+    await assert.rejects(groups, { code: "ERR_ASSERTION" }, excess);
+    await admin.query(`REVOKE ${excess} FROM fixture_reader`);
+    assert.equal((await groups()).length, 2);
+  }
+  await admin.query("REVOKE SELECT ON messages FROM fixture_reader");
+  await assert.rejects(groups, { code: "ERR_ASSERTION" });
+  await admin.query("GRANT SELECT ON messages TO fixture_reader");
+  assert.equal(opens, 0);
+  console.log(
+    "PASS privilege changes refused before decryption, dedicated reader recovered after grant repair",
+  );
   await runAsTenant(actor, async () => {
     assert.deepEqual(
       (await project(src, { op: "groups" })).map((t) => t.groupId),
@@ -261,6 +284,28 @@ try {
       },
     );
     process.stdout.write(stdout);
+    const list = () =>
+      new Promise((resolve, reject) => {
+        const socket = createConnection(folder + "/fixture.sock");
+        socket.setTimeout(5000, () => socket.destroy(new Error("timeout")));
+        let raw = "";
+        socket.on("error", reject);
+        socket.on("data", (chunk) => (raw += chunk));
+        socket.on("end", () => resolve(raw));
+        socket.write('{"op":"groups"}\n');
+      });
+    assert.equal(JSON.parse(await list()).length, 2);
+    await admin.query("ALTER ROLE fixture_reader NOLOGIN");
+    assert.equal(await list(), "");
+    await admin.query("ALTER ROLE fixture_reader LOGIN");
+    assert.equal(JSON.parse(await list()).length, 2);
+    await admin.query("ALTER ROLE fixture_reader VALID UNTIL '2001-01-01'");
+    assert.equal(await list(), "");
+    await admin.query("ALTER ROLE fixture_reader VALID UNTIL 'infinity'");
+    assert.equal(JSON.parse(await list()).length, 2);
+    console.log(
+      "PASS live socket refuses disabled or expired login on a pooled connection",
+    );
   } finally {
     server.close();
   }
