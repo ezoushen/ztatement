@@ -71,9 +71,12 @@ class RakazoSource:
 
     def __init__(self, read, key, issuer, subject, conversation, audience):
         self.read, self.key = read, key
-        self.scope = dict(
-            issuer=issuer, subject=subject, conversation=conversation, audience=audience
-        )
+        self.scope = {
+            "issuer": issuer,
+            "subject": subject,
+            "conversation": conversation,
+            "audience": audience,
+        }
 
     def _message(self, mid):
         row = self.read(mid)

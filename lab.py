@@ -117,9 +117,9 @@ async def run(root, mode):
             lambda: now,
         )
 
-    def receiver(audience="local"):
+    def receiver(audience="local", path="receive.db"):
         return Receiver(
-            root / "receive.db",
+            root / path,
             key.public_key(),
             source.public_key(),
             identity,
@@ -239,6 +239,18 @@ async def run(root, mode):
                     assert str(exc) == "statement denied"
                     return
                 raise AssertionError("accepted")
+
+            async def late(plan, gate):
+                nonlocal now
+                now += 300
+                await gate()
+                raise AssertionError("expired action allowed")
+
+            try:
+                await receiver(path="expiry.db").receive(env, status, policy, late)
+            except ValueError:
+                assert now == body["expires"] and not lab.actions
+                now -= 300
 
             await deny("elsewhere")
             old = await status(digest(body), "0" * 64)

@@ -6,6 +6,10 @@ from secrets import token_hex
 from statements import check, digest, reference, require, validate
 
 
+class AlreadyReceived(ValueError):
+    pass
+
+
 class Receiver:
     def __init__(self, path, signer_key, source_key, identity, audience, clock):
         self.signer_key, self.source_key = signer_key, source_key
@@ -39,19 +43,19 @@ class Receiver:
         await self.live(sid, status)
         require(body["issued"] <= self.clock() < body["expires"])
         with self.db:
-            require(
-                self.db.execute(
-                    "INSERT OR IGNORE INTO tasks VALUES(?,?,?,'RUNNING')",
-                    (reference(body), sid, digest(plan)),
-                ).rowcount
-                == 1
-            )
+            inserted = self.db.execute(
+                "INSERT OR IGNORE INTO tasks VALUES(?,?,?,'RUNNING')",
+                (reference(body), sid, digest(plan)),
+            ).rowcount
+            if not inserted:
+                raise AlreadyReceived("statement denied")
         state = "UNKNOWN"
         try:
 
             async def gate():
                 require(digest(policy(body)) == digest(plan))
                 await self.live(sid, status)
+                require(body["issued"] <= self.clock() < body["expires"])
 
             result = await workflow(plan, gate)
             require(result in ("COMPLETED", "ROLLED_BACK", "FAILED"))

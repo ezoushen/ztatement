@@ -12,7 +12,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-from harness import verifier
+from harness import verifier, write_pins
 from signer_mcp import build
 from source_adapter import attest
 from statements import Signer, digest, reference, seal
@@ -30,7 +30,6 @@ async def run(root):
     config = root / "pins.json"
     if sys.argv[1:] == ["--project-fixture"]:
         config = here / ".local" / "fixture.json"
-        config.parent.mkdir(exist_ok=True)
     current = {}
     service = Signer(
         root / "sign.db",
@@ -87,6 +86,11 @@ async def run(root):
                 )
                 return await invoke(s, "status", sid=v["sid"], challenge=v["challenge"])
 
+            stale = await challenge()
+            write_pins(config, source, Ed25519PrivateKey.generate(), "lab-t3")
+            await invoke(t, "verify_statement", True, statement=envelope)
+            write_pins(config, source, signer, "lab-t3")
+            await invoke(t, "verify_status", True, status=stale)
             reply = await challenge()
             checked = await invoke(t, "verify_status", status=reply)
             assert checked == {
@@ -122,7 +126,7 @@ async def run(root):
             await invoke(t, "verify_status", True, status=await challenge())
             print(
                 origin,
-                "PASS stdio signatures, live status, replay, tamper, audience, conversation, expiry, revoke, no execution",
+                "PASS stdio pin rotation, signatures, live status, replay, tamper, audience, conversation, expiry, revoke, no execution",
             )
         service.db.close()
 

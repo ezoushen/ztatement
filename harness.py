@@ -9,8 +9,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
-@asynccontextmanager
-async def verifier(config, source, signer, audience):
+def write_pins(config, source, signer, audience):
     pins = {
         "profile": "synthetic",
         "issuer": "lab",
@@ -20,13 +19,27 @@ async def verifier(config, source, signer, audience):
         "signer": signer.public_key().public_bytes_raw().hex(),
         "source": source.public_key().public_bytes_raw().hex(),
     }
-    config.write_text(json.dumps(pins, sort_keys=True))
+    config.parent.mkdir(exist_ok=True)
+    staged = config.with_suffix(".tmp")
+    staged.write_text(json.dumps(pins, sort_keys=True))
+    staged.replace(config)
+
+
+@asynccontextmanager
+async def verifier(config, source, signer, audience):
+    write_pins(config, source, signer, audience)
+    async with connect("t3_verify.py", config) as client:
+        yield client
+
+
+@asynccontextmanager
+async def connect(script, path):
     args = StdioServerParameters(
         command=sys.executable,
         args=[
             "-IB",
-            str(Path(__file__).resolve().with_name("t3_verify.py")),
-            str(config),
+            str(Path(__file__).resolve().with_name(script)),
+            str(path),
         ],
     )
     async with stdio_client(args) as io, ClientSession(*io) as client:

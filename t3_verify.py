@@ -16,12 +16,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from statements import check, digest, require, validate
 
 
-def build(config):
+def public_keys(config):
     signer, source = (
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(config[k]))
         for k in ("signer", "source")
     )
-    require(config["source"] != config["signer"])
+    require(source.public_bytes_raw() != signer.public_bytes_raw())
+    return signer, source
+
+
+def build(config, fixture=None):
+    signer, source = public_keys(config)
     pending = {}
     server = Server("ztatement")
     fields = {"verify_statement": "statement", "verify_status": "status"}
@@ -47,6 +52,16 @@ def build(config):
         ]
 
     def verify(name, arguments):
+        nonlocal signer, source, config
+        if fixture is not None:
+            current = json.loads(fixture.read_text())
+            if current != config:
+                pending.clear()
+                require(
+                    current == config | {k: current[k] for k in ("source", "signer")}
+                )
+                signer, source = public_keys(current)
+                config = current
         require(set(arguments) == {fields[name]})
         now = int(time.time())
         for key in list(pending):
@@ -97,8 +112,9 @@ def build(config):
 
 
 async def main():
-    config = json.loads(Path(sys.argv[1]).read_text())
-    server = build(config)
+    path = Path(sys.argv[1])
+    config = json.loads(path.read_text())
+    server = build(config, path if config["profile"] == "synthetic" else None)
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())
 
