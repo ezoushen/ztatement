@@ -1,6 +1,6 @@
 """Issuer boundary. Only the trusted message service may construct a committed event."""
 
-from statements import digest, require, seal, validate
+from statements import digest, reference, require, seal, validate
 
 
 def attest(event, key):
@@ -34,12 +34,19 @@ def rakazo_snapshot(row, *, issuer, subject, conversation, audience, key):
     """Trusted host only. Read an immutable, authenticated, plain-text message projection.
     'text' must be decoded by the host from the original blocks, never from a bot relay.
     """
+    require(row["replyToMessageId"] is None)
+    return seal(
+        key, "source", _account_body(row, issuer, subject, conversation, audience)
+    )
+
+
+def _account_body(row, issuer, subject, conversation, audience):
     require(
         row["role"] == "user"
         and row["authorUserId"] == subject
         and row["threadId"] == conversation
     )
-    require(row["botId"] is None and row["replyToMessageId"] is None)
+    require(row["botId"] is None)
     nonce = row["clientNonce"]
     require(nonce is None or (type(nonce) is str and not nonce.startswith("api:")))
     require(row["original"] is True and row["deleted"] is False)
@@ -56,4 +63,48 @@ def rakazo_snapshot(row, *, issuer, subject, conversation, audience, key):
         "expires": row["createdAt"] + 300,
     }
     validate(body)
-    return seal(key, "source", body)
+    return body
+
+
+class RakazoSource:
+    """Host-supplied lookup scoped to one authenticated Space and committed snapshot."""
+
+    def __init__(self, read, key, issuer, subject, conversation, audience):
+        self.read, self.key = read, key
+        self.scope = dict(
+            issuer=issuer, subject=subject, conversation=conversation, audience=audience
+        )
+
+    def _message(self, mid):
+        row = self.read(mid)
+        require(
+            row["id"] == mid
+            and row["replyQuote"] is None
+            and row["replyQuotes"] is None
+        )
+        blocks = row["blocks"]
+        require(type(blocks) is list and len(blocks) == 1)
+        block = blocks[0]
+        require(set(block) == {"kind", "text"} and block["kind"] == "text")
+        return row | {"text": block["text"]}
+
+    def proof(self, mid):
+        row = self._message(mid)
+        parent = row["replyToMessageId"]
+        body = _account_body(row, **self.scope)
+        if parent is not None:
+            require(parent != mid)
+            record = self._message(parent)
+            require(record["replyToMessageId"] is None)
+            original = _account_body(record, **self.scope)
+            require(original["issued"] <= body["issued"])
+            body["context"].update(replyTo=parent, parentDigest=digest(original))
+        validate(body)
+        return seal(self.key, "source", body)
+
+    def current(self, mid, ref, sid):
+        try:
+            body = self.proof(mid)["body"]
+            return reference(body) == ref and digest(body) == sid
+        except (KeyError, TypeError, ValueError):
+            return False
