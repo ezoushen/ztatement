@@ -10,6 +10,42 @@ const updated = "thread.message.updated";
 const types = [created, updated, "thread.message.deleted", clear];
 const limit = 32;
 
+// The host owns the account binding, the Prisma client and its encryption
+// provider. Never select the tenant or set a database identity from a request.
+export function tenantSource({ db, space, subject }) {
+  return {
+    space,
+    subject,
+    read: (use) =>
+      db.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+          const [state] = await tx.$queryRaw`
+            SELECT current_setting('transaction_read_only') = 'on'
+              AND current_setting('transaction_isolation') = 'repeatable read'
+              AND current_setting('app.rls_bypass', true) = 'off'
+              AND current_setting('app.space_id', true) = ${space}
+              AND current_setting('app.user_id', true) = ${subject}
+              AND row_security_active('threads')
+              AND row_security_active('messages')
+              AND row_security_active('events') AS permitted`;
+          assert(state?.permitted === true);
+          const member = await tx.spaceMember.findFirst({
+            where: {
+              spaceId: space,
+              userId: subject,
+              space: { pausedAt: null, deletingAt: null },
+            },
+            select: { userId: true, spaceId: true },
+          });
+          assert(member?.spaceId === space && member.userId === subject);
+          return use(tx);
+        },
+        { isolationLevel: "RepeatableRead" },
+      ),
+  };
+}
+
 function group(t, space) {
   assert(
     t.spaceId === space &&
@@ -19,6 +55,7 @@ function group(t, space) {
   );
   assert(
     t.botId === null &&
+      t.externalConversationId === null &&
       t.helperBotId === null &&
       t.memberBotId === null &&
       t.memberUserId === null,
@@ -66,6 +103,7 @@ export async function project({ space, subject, read }, q) {
         botId: null,
         memberBotId: null,
         helperBotId: null,
+        externalConversationId: null,
         ...(list
           ? { groupId: { not: null } }
           : { groupId: q.group, id: q.thread }),
@@ -77,6 +115,7 @@ export async function project({ space, subject, read }, q) {
         memberUserId: true,
         memberBotId: true,
         helperBotId: true,
+        externalConversationId: true,
         botId: true,
         createdAt: true,
         nextEventSeq: true,
@@ -91,8 +130,24 @@ export async function project({ space, subject, read }, q) {
         groups[0].threadId === q.thread &&
         q.through <= groups[0].cursor,
     );
+    // The host decrypts payloads selected through Prisma. Filter by the linked
+    // account row first, leaving deleted rows eligible only for invalidation.
+    const page = await tx.$queryRaw`
+      SELECT e.id, e.seq
+      FROM events e
+      WHERE e."spaceId" = ${space} AND e."threadId" = ${q.thread}
+        AND e.seq > ${q.after} AND e.seq <= ${q.through}
+        AND (e.type IN ('thread.cleared','thread.message.deleted','thread.message.updated')
+          OR (e.type = 'thread.message.created' AND EXISTS (
+            SELECT 1 FROM messages m
+            WHERE m."threadId" = e."threadId" AND m.id = e.payload->>'messageId'
+              AND m."authorUserId" = ${subject} AND m.role = 'user' AND m."botId" IS NULL
+          )))
+      ORDER BY e.seq LIMIT ${limit}`;
+    if (!page.length) return { events: [], cursor: q.through };
     const rows = await tx.event.findMany({
       where: {
+        id: { in: page.map((r) => r.id) },
         spaceId: space,
         threadId: q.thread,
         type: { in: types },
@@ -101,6 +156,7 @@ export async function project({ space, subject, read }, q) {
       orderBy: { seq: "asc" },
       take: limit,
       select: {
+        id: true,
         threadId: true,
         spaceId: true,
         seq: true,
@@ -109,6 +165,10 @@ export async function project({ space, subject, read }, q) {
         payload: true,
       },
     });
+    assert(
+      rows.length === page.length &&
+        rows.every((r, i) => r.id === page[i].id && r.seq === page[i].seq),
+    );
     const ids = rows
       .filter((e) => e.type === created)
       .map((e) => e.payload.messageId);

@@ -91,6 +91,13 @@ async def run(root):
     assert not receiving_file.exists()
     accept(mirror, first, now)
     assert verify(cfg | {"db": str(receiving_file)}, q, now)["observed"]
+    denied(
+        verify, cfg | {"db": str(receiving_file), "audience": "another-project"}, q, now
+    )
+    broken = json.loads(json.dumps(first["body"]))
+    broken["receipts"][0]["body"]["textSha256"] = "1" * 64
+    denied(accept, dest, seal(key, "rakazo-snapshot-v1", broken), now)
+    assert not Path(dest["db"]).exists()
     certificate(root)
     cert = root / "server.pem"
     tls = {

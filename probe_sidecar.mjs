@@ -1,4 +1,5 @@
 // Isolated feasibility probe. No host mounts, network, real account or application secrets.
+import { probeTenant } from "./probe_tenant.mjs";
 import { followFixture } from "./probe_follow.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -211,6 +212,13 @@ try {
           v,
         ),
       ),
+  });
+  await probeTenant({
+    sql,
+    openEvent: (e) => openJson(e.payload, (v) =>
+      decryptText(key, loc("events", "payload", e.id), v)),
+    openMessage: (m) => openJson(m.blocks, (v) =>
+      decryptText(key, loc("messages", "blocks", m.id), v)),
   });
   const original = frame.payload;
   assert.deepEqual(original, payload);

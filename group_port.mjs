@@ -1,12 +1,15 @@
 import { createServer } from "node:net";
-import { isAbsolute } from "node:path";
-import { chmod } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
+import { chmod, lstat } from "node:fs/promises";
 import assert from "node:assert/strict";
-import { project } from "./group_source.mjs";
+import { project, tenantSource } from "./group_source.mjs";
 
-// Caller owns the private socket directory and provides the tenant-scoped reader.
-export async function listen(source, path) {
+// The trusted host supplies the bound client and owns the private socket directory.
+export async function listen(host, path) {
   assert(isAbsolute(path));
+  const dir = await lstat(dirname(path));
+  assert(dir.isDirectory() && dir.uid === process.getuid() && !(dir.mode & 0o027));
+  const source = tenantSource(host);
   const server = createServer((socket) => {
     socket.setTimeout(15000, () => socket.destroy());
     socket.on("error", () => socket.destroy());

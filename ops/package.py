@@ -15,7 +15,12 @@ common = [
     "watcher_runtime.py",
 ]
 specific = {
-    "source": ["group_port.mjs", "group_source.mjs", "ops/source312.txt"],
+    "source": [
+        "group_port.mjs",
+        "group_source.mjs",
+        "reference_check.mjs",
+        "ops/source312.txt",
+    ],
     "receiver": [
         "central.py",
         "t3_verify.py",

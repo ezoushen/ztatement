@@ -29,6 +29,9 @@ def scope(cfg):
     values = {k: cfg[k] for k in ("space", "thread", "group", "subject", "collector")}
     require(all(re.fullmatch(ID, v) for v in values.values()))
     require(values["collector"] != values["subject"])
+    if "audience" in cfg:
+        require(re.fullmatch("[A-Za-z0-9_:.@/-]{1,192}", cfg["audience"]))
+        values["audience"] = cfg["audience"]
     return digest(values)
 
 

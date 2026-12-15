@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { project } from "./group_source.mjs";
+import { createHash } from "node:crypto";
+import { matchReference } from "./reference_check.mjs";
+import { project, tenantSource } from "./group_source.mjs";
 
 const cfg = { space: "s", subject: "u" };
 const thread = {
@@ -10,11 +12,13 @@ const thread = {
   botId: null,
   memberBotId: null,
   helperBotId: null,
+  externalConversationId: null,
   nextEventSeq: 2,
   createdAt: new Date(1000),
 };
 const events = [
   {
+    id: "create",
     threadId: "t",
     spaceId: "s",
     type: "thread.message.created",
@@ -22,13 +26,14 @@ const events = [
     seq: 0,
     payload: {
       messageId: "m",
-      seq: 0,
+      seq: 8,
       author: { id: "u" },
       role: "user",
       blocks: [{ kind: "text", text: "first" }],
     },
   },
   {
+    id: "clear",
     threadId: "t",
     spaceId: "s",
     seq: 1,
@@ -39,7 +44,7 @@ const events = [
 ];
 const row = {
   id: "m",
-  seq: 0,
+  seq: 8,
   threadId: "t",
   authorUserId: "u",
   role: "user",
@@ -49,10 +54,16 @@ const row = {
 };
 let allowed = true;
 const db = {
+  $queryRaw: async (sql, ...params) => {
+    assert.deepEqual(params, ["s", "t", -1, 1, "u", 32]);
+    assert.match(sql.join("?"), /authorUserId/);
+    return events.map(({ id, seq }) => ({ id, seq }));
+  },
   thread: {
     findMany: async ({ where }) => {
       assert.equal(where.spaceId, "s");
       assert.equal(where.memberUserId, null);
+      assert.equal(where.externalConversationId, null);
       return [thread];
     },
   },
@@ -67,6 +78,7 @@ const db = {
     findMany: async ({ where }) => {
       assert.equal(where.threadId, "t");
       assert.equal(where.spaceId, "s");
+      assert.deepEqual(where.id.in, ["create", "clear"]);
       return events;
     },
   },
@@ -92,6 +104,7 @@ for (const patch of [
   { botId: "bot" },
   { helperBotId: "helper" },
   { memberBotId: "private" },
+  { externalConversationId: "external" },
 ]) {
   const bad = {
     ...source,
@@ -127,7 +140,39 @@ const folder = await mkdtemp(join(tmpdir(), "z-"));
 const path = join(folder, "feed");
 allowed = true;
 row.authorUserId = "u";
-const server = await listen(source, path);
+let membership = { userId: "u", spaceId: "s" };
+let permitted = true;
+const host = {
+  ...cfg,
+  db: {
+    $transaction: async (fn, options) => {
+      assert.equal(options.isolationLevel, "RepeatableRead");
+      let readonly = false;
+      return fn({
+        ...db,
+        $executeRaw: async ([stmt]) => {
+          assert.equal(stmt, "SET TRANSACTION READ ONLY");
+          readonly = true;
+        },
+        $queryRaw: async (parts, ...values) => {
+          assert.ok(readonly);
+          if (parts[0].includes("current_setting")) {
+            assert.deepEqual(values, ["s", "u"]);
+            return [{ permitted }];
+          }
+          return db.$queryRaw(parts, ...values);
+        },
+        spaceMember: {
+          findFirst: async ({ where }) => {
+            assert.deepEqual(where.space, { pausedAt: null, deletingAt: null });
+            return membership;
+          },
+        },
+      });
+    },
+  },
+};
+const server = await listen(host, path);
 try {
   const result = await new Promise((resolve, reject) => {
     const sock = createConnection(path);
@@ -138,8 +183,80 @@ try {
     sock.on("end", () => resolve(JSON.parse(buffer)));
   });
   assert.deepEqual(result, out);
+  const tenant = tenantSource(host);
+  for (const invalid of [null, { userId: "u", spaceId: "other" }]) {
+    membership = invalid;
+    await assert.rejects(project(tenant, q));
+  }
+  membership = { userId: "u", spaceId: "s" };
+  permitted = false;
+  await assert.rejects(project(tenant, q));
   console.log("PASS operator socket projects only checked group data");
 } finally {
   server.close();
   await rm(folder, { recursive: true });
 }
+
+const reference = {
+  group: "g",
+  bot: "b",
+  messageId: "m",
+  textSha256: createHash("sha256").update("first").digest("hex"),
+};
+permitted = true;
+const original = host.db.$transaction;
+let edited = false;
+host.db.$transaction = (op, opts) =>
+  original(
+    (tx) =>
+      op({
+        ...tx,
+        $queryRaw: (parts, ...values) => {
+          if (parts[0].includes("current_setting"))
+            return tx.$queryRaw(parts, ...values);
+          assert.deepEqual(values, ["s", "t", -1, 0, "u", 32]);
+          return [{ id: "create", seq: 0 }];
+        },
+        event: {
+          findMany: async ({ where }) => {
+            if (where.id) return [events[0]];
+            assert.deepEqual(where.payload, {
+              path: ["messageId"],
+              equals: "m",
+            });
+            return edited ? events : [events[0]];
+          },
+        },
+        message: {
+          ...tx.message,
+          findFirst: async ({ where }) => {
+            assert.equal(where.thread.groupId, "g");
+            assert.equal(where.thread.group.members.some.botId, "b");
+            assert.equal(where.authorUserId, "u");
+            return where.id === "m" ? row : null;
+          },
+        },
+      }),
+    opts,
+  );
+const resultRef = await matchReference(host, reference);
+assert.deepEqual(resultRef, {
+  messageId: "m",
+  matched: true,
+  origin: "account-only",
+  humanPresenceProved: false,
+  executionGranted: false,
+  historyComplete: false,
+});
+for (const patch of [
+  { messageId: "other" },
+  { textSha256: "0".repeat(64) },
+  { bot: "other" },
+  { group: "other" },
+])
+  await assert.rejects(matchReference(host, { ...reference, ...patch }));
+edited = true;
+await assert.rejects(matchReference(host, reference));
+console.log(
+  "PASS designated root and group, exact digest, author and bot scope, edited or mismatched root denied; no history import",
+);
