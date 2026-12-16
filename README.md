@@ -1,27 +1,41 @@
 # ztatement
 
-Verify that a trusted source observed a specific message from an approved account. A source signs the text digest and reply context. A receiver checks the signature and serves a read-only MCP tool. A client can verify a known message without sending its text to the receiver.
+## What is ztatement?
 
-**A match establishes account origin.** It cannot prove human presence, current intent or permission to act.
+ztatement lets an AI assistant or another Model Context Protocol (MCP) client verify that a trusted source observed a specific message from an approved account. The client can check the exact text and the ID of the message it replies to without sending the text to the receiver.
 
-## Try it locally
+## What problem does it solve?
 
-From the repository root with Python 3.13 and uv, run the isolated example.
+Suppose someone forwards “Go ahead” to an assistant. The quote alone leaves two questions open. Did the approved account send those words? Which proposal did it reply to?
+
+ztatement checks both against a signed receipt. A match establishes account origin only. An authorized API can also send messages for the account. A match cannot prove who was at the keyboard or grant permission to act.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Messaging system] -->|Account event| S[Source]
+    S -->|Signed snapshots over mutual TLS| R[Receiver]
+    C[MCP client] -->|Message ID, parent ID and text digest| R
+    R -->|Verification result over HTTPS| C
+```
+
+The source checks the account and signs a receipt that binds the message ID, parent ID and text digest to a source and audience. The receiver validates snapshots from one or more sources and limits each client to its permitted sources. Receipts expire after 14 days. The receiver requires a snapshot issued within the last 120 seconds.
+
+## Install and use
+
+With Git, Python 3.13 and [uv](https://docs.astral.sh/uv/), run the local example on macOS or Linux.
 
 ```sh
+git clone https://github.com/ezoushen/ztatement.git
+cd ztatement
 uv sync --locked --group attestor
 .venv/bin/python -IB tests/runtime/multi_source_test.py
 ```
 
-The example starts two synthetic sources and a receiver on loopback. It verifies the same message ID through two client roles, checks access restrictions and discards the temporary keys and databases. No external account, container or private network is needed.
+The example starts two synthetic sources and a receiver on loopback. It checks that clients can verify only the sources they’re allowed to access, prints `PASS` and exits. It needs no accounts or credentials.
 
-## Connect a client
-
-A native HTTPS MCP client needs a [receiver URL and its own credential](docs/receiver.md). Run `.venv/bin/python -IB tests/runtime/direct_https_test.py` to try the shared endpoint with synthetic clients on loopback.
-
-## Check a known message
-
-Use the configured MCP connection's `verify_observation` tool. Obtain the exact text and IDs from a trusted source. Hash the original UTF-8 bytes without changing whitespace. For example, `printf %s hello | shasum -a 256` gives the digest below.
+To check a real message, connect to a configured receiver and call `verify_observation`. This example checks a root message containing exactly `hello` with no trailing newline.
 
 ```json
 {
@@ -32,15 +46,21 @@ Use the configured MCP connection's `verify_observation` tool. Obtain the exact 
 }
 ```
 
-Use the configured source ID in multi-source mode. Omit `source` when the tool advertises only three fields. Keep `replyTo` empty for a root. Require a current match for the requested source and IDs. Treat errors and `DENIED` as unverified.
+Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` to the direct parent’s ID. Omit `source` if the tool advertises only three fields. Require a fresh `observed: true` result with matching IDs and source. Treat errors and `DENIED` as unverified.
 
-## Read more
+## Configuration
 
-| Task | Guide |
+1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The included adapter reads Rakazo events.
+2. **Receiver** — Set the audience and register each collector’s ID, account, public key, address and TLS fingerprint in `store.sources`. Configure the HTTPS hostname and certificates. Use `mcp.sourceAccess` and `mcp.toolAccess` to limit each client. See the [example binding](docs/receiver.md#example-binding).
+3. **Client** — Set the MCP URL to your receiver’s `https://<hostname>:<port>/mcp` endpoint. Store a unique bearer token in the client’s secret store and its SHA-256 digest in `mcp.auth` on the receiver.
+
+## Detailed documentation
+
+| Topic | Guide |
 | --- | --- |
-| Check a reply or interpret a result | [Verification](docs/verification.md) |
-| Understand the components | [Interactive map](visuals/architecture.html) · [Architecture](docs/architecture.md) |
-| Configure sources and client permissions | [Receiver configuration](docs/receiver.md) |
-| Find a module or run tests | [Code map](docs/development.md#find-the-code) · [Local checks](docs/development.md#choose-a-deeper-check) |
-| Plan a deployment | [Rakazo and T3 example](candidate/SPACE-DEPLOYMENT.md) · [Verification evidence](docs/verification-record.md) |
-| Explore earlier designs | [Design history](candidate/README.md) |
+| Message flow and trust assumptions | [Architecture](docs/architecture.md) · [Interactive map](visuals/architecture.html) |
+| Requests, replies and results | [Verification](docs/verification.md) |
+| TLS, credentials and source permissions | [Receiver configuration](docs/receiver.md) |
+| Rakazo and T3 deployment example | [Source setup](candidate/SPACE-ORIGIN.md) · [Identity checks](candidate/OWNER-CHECK.md) · [Deployment and rollback](candidate/SPACE-DEPLOYMENT.md) |
+| Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |
+| Earlier one-time approval experiment | [Statement protocol](candidate/STATEMENT.md) · [Source bridge](candidate/BRIDGE.md) |

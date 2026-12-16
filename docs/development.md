@@ -45,12 +45,9 @@ Run the [local regression suite](../tests/check.sh) from the root with Node 24, 
 
 ```sh
 bash tests/check.sh
-shasum -a 256 -c SHA256SUMS
 ```
 
 The rehearsal creates temporary Git repositories and an HTTP target. It tests single use, restart, revocation, local merge, deployment and rollback on failure. PR approval is simulated.
-
-The checksum inventory covers tracked inputs except itself and `.gitignore`. Stage intended changes before updating entries. Inspect the inventory diff before trusting a new baseline.
 
 ## Optional adapter example · Rakazo integration
 
