@@ -16,7 +16,7 @@ The receiver accepts multiple collectors speaking the existing v1 protocol. The 
 
 ## Follow one message
 
-1. **Establish provenance.** The source reads an authoritative event and checks the account, original text and direct parent. It computes SHA-256 over exact UTF-8 bytes. The [example adapter](../candidate/SPACE-ORIGIN.md) describes one way to do this.
+1. **Establish provenance.** The source reads an authoritative event and checks the account, original text and direct parent. It computes SHA-256 over exact UTF-8 bytes. The [example adapter](space-origin.md) describes one way to do this.
 2. **Sign locally.** The [collector](../ztatement/runtime/space_watcher.py) stores per-thread state. An [Ed25519 receipt](../ztatement/runtime/observations.py) binds the ID, parent, digest, sequence and creation time to a scope derived from collector, subject, Space, route, thread and audience. A reply binds its parent's ID only.
 3. **Push a snapshot.** [Delivery](../ztatement/runtime/delivery.py) authenticates the sending certificate and address before trusting any payload. The pinned key must verify the snapshot and every receipt. The destination and signed scope must match the configured collector. The payload contains metadata and digests. Short messages may be guessable from their hashes.
 4. **Commit and index.** Each signed scope has its own SQLite replica. A lower cursor or older issue time fails. Equal cursors can refresh unchanged contents. Only a successful commit updates that source's in-memory index. A later snapshot can remove a receipt.
@@ -32,6 +32,6 @@ The receiver has one configured audience. The [v1 protocol](../ztatement/runtime
 
 - **14 days after creation** is the maximum receipt lifetime. Copying or restarting does not extend it.
 - **120 seconds after snapshot issue** is the maximum snapshot age. If delivery stops, an earlier snapshot can still answer during that interval. After restart, each source must deliver again.
-- **No execution authority.** Observation results do not approve actions or provide user verification. The [one-statement lab](../candidate/README.md) remains separate.
+- **No execution authority.** Observation results do not approve actions or provide user verification. The [one-statement lab](examples.md) remains separate.
 
 For an implementation example, see the [deployment record](verification-record.md). Its hosts, transport tooling and account policy describe that installation only.

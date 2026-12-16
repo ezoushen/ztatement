@@ -104,7 +104,7 @@ async def central_fixture(root):
     key.chmod(0o600)
     ledger = root / "ledger.db"
     db = sqlite3.connect(ledger)
-    db.executescript((here / "candidate/ledger.sql").read_text())
+    db.executescript((here / "tests/fixtures/ledger.sql").read_text())
     db.close()
     config = root / "service.json"
     config.write_text(

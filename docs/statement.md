@@ -1,13 +1,13 @@
 # One-statement acceptance candidate
 
-> Historical experiment only. See [design history](README.md) for scope and [operations](SPACE-DEPLOYMENT.md) for the active service.
+> Historical experiment only. See [design history](examples.md) for scope and [operations](space-deployment.md) for the active service.
 
 This directory contains an inactive installation proposal. No real pins, host credentials, approved message or owner receipt are included.
 
 ## Release scope
 
-- The receiver runs `ztatement/approval/ct_signer.py` under its own account using the proposed on-demand systemd socket and service. Only the local gateway group can initiate an MCP stdio connection through the Unix socket. No new TCP listener, bot registry or zloop permission is involved. The gateway must already provide an authorized local bridge before activation.
-- The client runs `ztatement/mcp/project_verify.py` from a separate, administrator-controlled install. The disabled T3 project entry in `t3.json` is a proposal for the T3 MCP management tool. Never apply it globally or replace the synthetic entry. Its only tools are verify_statement and verify_status. Neither grants execution, consumes a platform authorization or asserts human presence.
+- The receiver runs `ztatement/approval/ct_signer.py` under its own account using the proposed on-demand systemd [socket](../tests/fixtures/ztatement.socket) and [service](../tests/fixtures/ztatement@.service). Only the local gateway group can initiate an MCP stdio connection through the Unix socket. No new TCP listener, bot registry or zloop permission is involved. The gateway must already provide an authorized local bridge before activation.
+- The client runs `ztatement/mcp/project_verify.py` from a separate, administrator-controlled install. The disabled T3 project entry in [t3.json](../tests/fixtures/t3.json) is a proposal for the T3 MCP management tool. Never apply it globally or replace the synthetic entry. Its only tools are verify_statement and verify_status. Neither grants execution, consumes a platform authorization or asserts human presence.
 - Existing Instruction v2 and delegation files, databases, keys, CA, network policy and Rakazo/T3 source stay untouched. Do not migrate prior grants.
 
 ## Preconditions and host contract
@@ -18,7 +18,7 @@ The verifier's external JSON contains only profile (acceptance), issuer (the agr
 
 The owner must independently confirm the target, public fingerprints and trust relationship. Pinning requires separate approval. The service assumes an external owner attestor that verifies actual UV for the exact operation before issuing an Ed25519 receipt. It cannot use a raw WebAuthn response, a bot reply or a previous zloop delegation as that receipt. No live attestor or live Rakazo transport is installed by this package.
 
-1. For a newly authorized run only, initialize a **new empty** dedicated ledger with ledger.sql once. Never delete, truncate, replace or reinitialize an existing ledger. One unique index admits one SID for the life of this database, including after revocation. Repeated sign requests for the same active SID are idempotent.
+1. For a newly authorized run only, initialize a **new empty** dedicated ledger with [ledger.sql](../tests/fixtures/ledger.sql) once. Never delete, truncate, replace or reinitialize an existing ledger. One unique index admits one SID for the life of this database, including after revocation. Repeated sign requests for the same active SID are idempotent.
 2. The trusted adapter must check the authenticated Space, committed message, edit and deletion history and parent before issuing the existing source proof. Only revision 1, account-only statements with an optional complete parent reference are eligible. Compare the exact original and parent digest during human review. The 300-second maximum validity includes review time.
 3. The sign tool takes proof containing source (source proof) and approval (owner attestation in the approve domain over exactly sid and signer public hex). The SID is the RFC 8785 SHA-256 of the statement body. All proof domains use the existing personal-statement/1 prefix in ztatement/statements.py.
 4. The live source socket receives one newline-delimited JSON object containing ref, sid and a fresh 32-byte hex challenge. It must independently recheck the original and parent, then return the same fields plus a Boolean active, signed in the current domain by the source. The reply must fit in 2048 bytes with its newline. A missing endpoint, stale reply or invalid signature denies the operation. The source must remain independent of the requesting bot.

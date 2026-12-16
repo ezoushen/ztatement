@@ -1,8 +1,8 @@
 # Example source adapter · Rakazo
 
-[Architecture](../docs/architecture.md) · [Public fingerprints](OWNER-CHECK.md) · [Operations and rollback](SPACE-DEPLOYMENT.md)
+[Architecture](architecture.md) · [Public fingerprints](owner-check.md) · [Operations and rollback](space-deployment.md)
 
-The recorded adapter uses a read-only database role and a site issuer. These choices belong to the Rakazo integration. Other producers must independently establish provenance and implement the [receiver contract](../docs/receiver.md).
+The recorded adapter uses a read-only database role and a site issuer. These choices belong to the Rakazo integration. Other producers must independently establish provenance and implement the [receiver contract](receiver.md).
 
 ## Eligible messages
 
@@ -29,4 +29,4 @@ The dedicated reader uses a fresh, restricted database login with a 24-hour life
 
 The owner review in `--direct` mode reconfirms membership and binds the supplemental approval to the standing grant, subject, Space, audience, purpose, key version and fresh review. It leaves the original approval intact. The source enforces a separate start time and excludes prior private messages. During gaps, invalidations for existing receipts still matter.
 
-For DM-only removal, follow the [revocation steps](SPACE-DEPLOYMENT.md). Do not remove the group approval to disable one scope.
+For DM-only removal, follow the [revocation steps](space-deployment.md). Do not remove the group approval to disable one scope.

@@ -9,4 +9,4 @@ Follow the [test guide](development.md) to reproduce the isolated checks. Keep s
 | Replies and message invalidation | [Runtime](../tests/runtime/runtime_test.py) |
 | Client transport | [Transport](../tests/ops/t3_transport_test.py) and [bot endpoint](../tests/runtime/bot_endpoint_test.py) |
 
-[Live acceptance](../candidate/SPACE-DEPLOYMENT.md) requires a deployed revision and a real client call. Local tests alone cannot establish deployment status.
+[Live acceptance](space-deployment.md) requires a deployed revision and a real client call. Local tests alone cannot establish deployment status.

@@ -61,6 +61,6 @@ Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` t
 | Message flow and trust assumptions | [Architecture](docs/architecture.md) · [Interactive map](visuals/architecture.html) |
 | Requests, replies and results | [Verification](docs/verification.md) |
 | TLS, credentials and source permissions | [Receiver configuration](docs/receiver.md) |
-| Rakazo and T3 deployment example | [Source setup](candidate/SPACE-ORIGIN.md) · [Identity checks](candidate/OWNER-CHECK.md) · [Deployment and rollback](candidate/SPACE-DEPLOYMENT.md) |
+| Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |
-| Earlier one-time approval experiment | [Statement protocol](candidate/STATEMENT.md) · [Source bridge](candidate/BRIDGE.md) |
+| Earlier one-time approval experiment | [Statement protocol](docs/statement.md) · [Source bridge](docs/bridge.md) |

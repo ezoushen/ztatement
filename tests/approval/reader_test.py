@@ -36,7 +36,7 @@ async def acceptance(root, source, result, call):
     private.chmod(0o600)
     ledger = root / "ledger.db"
     db = sqlite3.connect(ledger)
-    db.executescript((here / "candidate/ledger.sql").read_text())
+    db.executescript((here / "tests/fixtures/ledger.sql").read_text())
     db.close()
     path = str(root / "current.sock")
     service = root / "signer.json"

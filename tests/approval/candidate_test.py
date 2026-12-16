@@ -62,7 +62,7 @@ async def socket_check(service):
 
 
 async def run(root):
-    binding = json.loads((here / "candidate/t3.json").read_text())
+    binding = json.loads((here / "tests/fixtures/t3.json").read_text())
     assert binding["projectId"] == "mcp:00000000-0000-4000-8000-000000000001"
     assert binding["server"]["enabled"] is False
     verifier = Path(binding["server"]["args"][1]).relative_to(
@@ -100,7 +100,7 @@ async def run(root):
     service.write_text(json.dumps(settings))
     denied(load_service, service)
     with sqlite3.connect(root / "state.db") as db:
-        db.executescript((here / "candidate/ledger.sql").read_text())
+        db.executescript((here / "tests/fixtures/ledger.sql").read_text())
     db.close()
     for change in (
         {"owner": pins["source"]},

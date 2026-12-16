@@ -1,9 +1,9 @@
 # Example deployment · Rakazo and T3
 
-Use the [receiver configuration](../docs/receiver.md) as the protocol reference.
+Use the [receiver configuration](receiver.md) as the protocol reference.
 
 1. Keep the deployment profile outside Git. The [sample](../ops/site.json) contains synthetic values. Provide reviewed public JSON bytes as the optional `site` argument to [bundle](../ops/package.py). Use the same profile for staging. Verify the manifest before installation.
-2. Check [service identities](OWNER-CHECK.md), account scope and audience separately. Keep credentials outside the release. Review each adapter's site-specific pins before use.
+2. Check [service identities](owner-check.md), account scope and audience separately. Keep credentials outside the release. Review each adapter's site-specific pins before use.
 3. The Linux example uses systemd read-only descriptors for TLS material. Supply the endpoint hostname and certificate paths independently. Restrict traffic to approved peers.
 
 ## Keep site details private

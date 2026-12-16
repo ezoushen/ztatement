@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 root = Path(__file__).resolve().parents[2]
-files = json.loads((root / "candidate/central-files.json").read_bytes())
+files = json.loads((root / "tests/fixtures/central-files.json").read_bytes())
 
 
 def manifest(path):
