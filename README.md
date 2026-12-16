@@ -38,5 +38,5 @@ Use the configured source ID in multi-source mode. Omit `source` when the tool a
 | Understand the components | [Interactive map](docs/architecture.html) · [Architecture](design.md) |
 | Configure sources and client permissions | [Receiver configuration](docs/receiver.md) |
 | Develop and reproduce tests | [Development](docs/development.md) |
-| Study a particular installation | [Rakazo and T3 example](candidate/SPACE-DEPLOYMENT.md) · [Acceptance history](REPORT.md) |
+| Plan a deployment | [Rakazo and T3 example](candidate/SPACE-DEPLOYMENT.md) · [Verification evidence](REPORT.md) |
 | Explore earlier designs | [Design history](candidate/README.md) |

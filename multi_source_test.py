@@ -63,7 +63,7 @@ async def exercise(root):
             "ca": local["cert"],
             "peer": local["peer"],
         }
-    tokens = {k: token_hex(32) for k in ("reader", "limited")}
+    tokens = {k: token_hex(32) for k in ("reader", "limited", "legacy")}
     query = {
         "messageId": "same",
         "replyTo": "",
@@ -96,7 +96,12 @@ async def exercise(root):
             "port": sock.getsockname()[1],
             "auth": {k: sha256(v.encode()).hexdigest() for k, v in tokens.items()},
             "peers": dict.fromkeys(tokens, "127.0.0.1"),
-            "sourceAccess": {"reader": ["alpha", "beta"], "limited": ["alpha"]},
+            "sourceAccess": {
+                "reader": ["alpha", "beta"],
+                "limited": ["alpha"],
+                "legacy": ["alpha"],
+            },
+            "singleSourceRoles": ["legacy"],
         }
         cfg = {"store": store, "mcp": endpoint, "tls": tls}
         for field in ("peer", "public"):
@@ -108,6 +113,9 @@ async def exercise(root):
         for access in (None, {"reader": ["alpha"]}, {k: ["missing"] for k in tokens}):
             with TestCase().assertRaises(ValueError):
                 receiver_app(cfg | {"mcp": endpoint | {"sourceAccess": access}})
+        for roles in (["reader"], ["unknown"], "legacy"):
+            with TestCase().assertRaises(ValueError):
+                receiver_app(cfg | {"mcp": endpoint | {"singleSourceRoles": roles}})
         files = {
             "peer.pem": bundle.read_bytes(),
             "local.pem": Path(local["cert"]).read_bytes(),
@@ -136,7 +144,11 @@ async def exercise(root):
                 "store": store | {"sources": identities},
                 "mcp": endpoint
                 | {
-                    "peers": {"reader": subnet + ".4", "limited": subnet + ".5"},
+                    "peers": {
+                        "reader": subnet + ".4",
+                        "limited": subnet + ".5",
+                        "legacy": subnet + ".6",
+                    },
                     "port": 7443,
                 },
             }
@@ -149,6 +161,7 @@ async def exercise(root):
             https(root, app, sock),
             client(url, tokens["reader"], trust) as c,
             client(url, tokens["limited"], trust) as limited,
+            client(url, tokens["legacy"], trust) as legacy,
         ):
 
             async def push(name, data):
@@ -173,6 +186,13 @@ async def exercise(root):
                     and result["observed"]
                     and not result["executionGranted"]
                 )
+            assert (
+                "source"
+                not in (await legacy.list_tools()).tools[0].inputSchema["properties"]
+            )
+            result = await invoke(legacy, tool, **query)
+            assert result["observed"] and "source" not in result and len(result) == 8
+            await invoke(legacy, tool, deny=True, source="beta", **query)
             await invoke(limited, tool, source="alpha", **query)
             await invoke(limited, tool, deny=True, source="beta", **query)
             await invoke(c, tool, deny=True, **query)
@@ -185,6 +205,7 @@ async def exercise(root):
                 await push("alpha", signed("alpha"))
             await invoke(c, tool, deny=True, source="alpha", **query)
             await invoke(c, tool, source="beta", **query)
+            await invoke(legacy, tool, deny=True, **query)
             _, cold, _ = receiver_app(cfg)
             for replica, stamp in ((cold, now), (bound, now + 121)):
                 with TestCase().assertRaises(ValueError):

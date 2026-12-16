@@ -9,7 +9,7 @@
 | Single source | Existing flat store with one collector | Three fields, without `source` |
 | Multiple sources | `store.sources` keyed by signed collector ID | Four fields, including `source` |
 
-Multiple sources are opt-in. Adding a source changes the client contract. Check each client's tool schema and response handling before switching. Existing three-field clients cannot silently select a default source.
+Multiple sources are opt-in. Adding a source changes the client contract. Check each client's tool schema and response handling before switching. By default even a role with one allowed source must name it. To keep a three-field client during migration, set `"singleSourceRoles": ["assistant"]` in `mcp` alongside the example below. Each listed role must have exactly one entry in `sourceAccess`. It retains the original response, rejects a supplied source and cannot fall back to another collector. Remove the role from this list when upgrading the client, before granting it a second source.
 
 ## Example binding
 

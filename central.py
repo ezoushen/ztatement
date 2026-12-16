@@ -166,6 +166,7 @@ def build(
     bot_host=None,
     bot_role="rakazo",
     source_access=None,
+    single_source_roles=None,
 ):
     if observations is not None:
         from observations import server
@@ -177,6 +178,17 @@ def build(
             and isinstance(source_access, dict)
             and set(source_access) == set(auth)
         )
+        if single_source_roles is not None:
+            require(
+                isinstance(single_source_roles, list)
+                and all(
+                    isinstance(role, str)
+                    and role in auth
+                    and isinstance(source_access[role], list)
+                    and len(source_access[role]) == 1
+                    for role in single_source_roles
+                )
+            )
         for names in source_access.values():
             require(
                 isinstance(names, list)
@@ -185,7 +197,8 @@ def build(
             )
     else:
         require(
-            source_access is None
+            single_source_roles is None
+            and source_access is None
             and set(auth) in ({"rakazo", "t3"}, {"rakazo", "t3", "grok"})
         )
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
@@ -224,6 +237,8 @@ def build(
 
     def view(role):
         if multi:
+            if single_source_roles and role in single_source_roles:
+                return observations["sources"][source_access[role][0]]
             return {
                 "sources": {
                     name: observations["sources"][name] for name in source_access[role]

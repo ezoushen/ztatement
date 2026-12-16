@@ -225,6 +225,7 @@ def receiver_app(cfg):
         if bot is not None and "sources" in store
         else "rakazo",
         source_access=endpoint.get("sourceAccess"),
+        single_source_roles=endpoint.get("singleSourceRoles"),
     )
     return app, store, tls
 
