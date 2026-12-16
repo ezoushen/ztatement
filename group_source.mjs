@@ -12,12 +12,21 @@ const limit = 32;
 
 // The host owns the account binding, the Prisma client and its encryption
 // provider. Never select the tenant or set a database identity from a request.
-export function tenantSource({ db, space, subject }) {
+export function tenantSource({
+  db,
+  space,
+  subject,
+  validFrom = 0,
+  reader,
+  check,
+}) {
   return {
     space,
     subject,
-    read: (use) =>
-      db.$transaction(
+    validFrom,
+    read: async (use) => {
+      check?.();
+      const result = await db.$transaction(
         async (tx) => {
           await tx.$executeRaw`SET TRANSACTION READ ONLY`;
           // READ ONLY applies to this transaction. Also check the dedicated
@@ -52,8 +61,9 @@ export function tenantSource({ db, space, subject }) {
               AND current_setting('app.user_id', true) = ${subject}
               AND row_security_active('threads')
               AND row_security_active('messages')
-              AND row_security_active('events') AS permitted`;
+              AND row_security_active('events') AS permitted, current_user AS login`;
           assert(state?.permitted === true);
+          if (reader !== undefined) assert.equal(state.login, reader);
           const member = await tx.spaceMember.findFirst({
             where: {
               spaceId: space,
@@ -63,10 +73,14 @@ export function tenantSource({ db, space, subject }) {
             select: { userId: true, spaceId: true },
           });
           assert(member?.spaceId === space && member.userId === subject);
+          check?.();
           return use(tx);
         },
         { isolationLevel: "RepeatableRead" },
-      ),
+      );
+      check?.();
+      return result;
+    },
   };
 }
 
@@ -96,7 +110,7 @@ function group(t, space) {
   };
 }
 
-export async function project({ space, subject, read }, q) {
+export async function project({ space, subject, read, validFrom = 0 }, q) {
   assert(
     typeof space === "string" &&
       id.test(space) &&
@@ -162,6 +176,7 @@ export async function project({ space, subject, read }, q) {
       FROM events e
       WHERE e."spaceId" = ${space} AND e."threadId" = ${q.thread}
         AND e.seq > ${q.after} AND e.seq <= ${q.through}
+        AND e."createdAt" >= ${new Date(validFrom * 1000)}
         AND (e.type IN ('thread.cleared','thread.message.deleted','thread.message.updated')
           OR (e.type = 'thread.message.created' AND EXISTS (
             SELECT 1 FROM messages m
@@ -305,6 +320,8 @@ export async function project({ space, subject, read }, q) {
         p.blocks.length !== 1 ||
         p.blocks[0].kind !== "text" ||
         typeof p.blocks[0].text !== "string" ||
+        !p.blocks[0].text.isWellFormed() ||
+        !p.blocks[0].text.trim() ||
         Object.keys(p.blocks[0]).length !== 2
       )
         continue;

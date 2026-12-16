@@ -6,10 +6,13 @@ import json
 import os
 import stat
 import sys
+from ipaddress import ip_network
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(root), str(root / "vendor")]
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from statements import require
@@ -53,6 +56,34 @@ def tls_file(data):
     return f"/proc/self/fd/{fd}"
 
 
+def check_network(role, cfg, files):
+    def address(name):
+        (cert,) = x509.load_pem_x509_certificates(files[name])
+        names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        (addr,) = names.value.get_values_for_type(x509.IPAddress)
+        return cert, addr
+
+    tls = cfg["tls"]
+    peer, remote = address("peer.pem")
+    _, local = address("local.pem")
+    require(peer.fingerprint(hashes.SHA256()).hex() == tls["peer"])
+    if role == "receiver":
+        mcp = cfg["mcp"]
+        require(tls["bind"] == str(local) and mcp["peers"]["rakazo"] == str(remote))
+    else:
+        require(tls["host"] == str(remote))
+    if local.is_loopback and remote.is_loopback:
+        return
+    network = ip_network("100.64.0.0/10")
+    require(local != remote and local in network and remote in network)
+    require(tls["port"] == 8445)
+    if role == "receiver":
+        require(mcp["port"] == 8443 and mcp["peers"]["t3"] != str(local))
+    else:
+        require(cfg["feed"]["socket"] == "/run/ztatement/space-provider.sock")
+        require(type(cfg["feed"]["uid"]) is int and cfg["feed"]["uid"] > 0)
+
+
 def launch():
     os.umask(0o077)
     require(os.geteuid() != 0)
@@ -71,6 +102,7 @@ def launch():
     )
     require(cfg["store"]["space"] == "00000000000000000000000000000001")
     require(cfg["store"]["subject"] != cfg["store"]["collector"])
+    check_network(role, cfg, files)
     cfg["store"]["directory"] = os.environ["STATE_DIRECTORY"]
     cfg["tls"].update(
         cert=tls_file(files["local.pem"]),
@@ -79,6 +111,7 @@ def launch():
     )
     signer = None
     if role == "source":
+        cfg["store"]["digestFeed"] = True
         signer = Ed25519PrivateKey.from_private_bytes(files["observer.key"])
     asyncio.run(serve(cfg, signer))
 

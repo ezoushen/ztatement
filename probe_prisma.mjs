@@ -1,13 +1,14 @@
-import { readFileSync, mkdirSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { readFileSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
 import { createConnection } from "node:net";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { listen } from "./group_port.mjs";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { randomBytes, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { project, tenantSource } from "./group_source.mjs";
+import { envelopeId, delegatedReader } from "./group_origin.mjs";
 import { matchReference } from "./reference_check.mjs";
 
 const [db, addr, python] = process.argv.slice(2);
@@ -26,9 +27,14 @@ const { password, pair } = JSON.parse(readFileSync(0, "utf8"));
 assert(/^[a-f0-9]{64}$/.test(password));
 const url = (login, pw) => `postgres://${login}:${pw}@${addr}/postgres`;
 const admin = new Client({ connectionString: url("postgres", password) });
-const provider = new LocalKeyProvider([
-  { id: "fixture", key: randomBytes(32) },
+const fixtureKey = randomBytes(32);
+const provider = new LocalKeyProvider([{ id: "fixture", key: fixtureKey }]);
+const serviceKey = randomBytes(32);
+const delegated = new LocalKeyProvider([
+  { id: "ztatement-reader", key: serviceKey },
 ]);
+let envelope;
+let scoped;
 const clients = [];
 const connect = (url, keyProvider) => {
   const client = createDb(url, { keyProvider, encryptContent: true });
@@ -65,7 +71,18 @@ try {
     CREATE ROLE fixture_reader LOGIN PASSWORD '${pwd}';
     GRANT SELECT ON threads,messages,events,space_members,spaces,space_keys,bots,chat_groups,chat_group_members TO fixture_reader;
     ALTER ROLE fixture_reader SET default_transaction_read_only=on;`);
-  const writer = connect(url("postgres", password), provider);
+  // Dual-wrap only newly generated fixture material in this disposable database.
+  const writer = connect(url("postgres", password), {
+    unwrap: provider.unwrap.bind(provider),
+    async wrap(data, ctx) {
+      assert.equal(ctx.spaceId, "s");
+      const record = await provider.wrap(data, ctx);
+      const { wrappedKey } = await delegated.wrap(data, ctx);
+      envelope = { wrappedKey, envelope: envelopeId(record, ctx) };
+      scoped = { ctx, record };
+      return record;
+    },
+  });
   const write = (op) => runAsTenant(actor, () => writer.$transaction(op));
   await write(async (t) => {
     const createdAt = new Date(Date.now() - 5000);
@@ -246,6 +263,18 @@ try {
     "PASS privilege changes refused before decryption, dedicated reader recovered after grant repair",
   );
   await runAsTenant(actor, async () => {
+    const late = tenantSource({
+      ...host,
+      validFrom: Math.floor(Date.now() / 1000) + 60,
+    });
+    assert.deepEqual(await project(late, query), {
+      events: [],
+      cursor: query.through,
+    });
+    assert.equal(opens, 0);
+    console.log(
+      "PASS activation cutoff excludes earlier rows before decryption",
+    );
     assert.deepEqual(
       (await project(src, { op: "groups" })).map((t) => t.groupId),
       ["g", "g2"],
@@ -268,14 +297,68 @@ try {
   });
   const folder = db + "/socket";
   mkdirSync(folder, { mode: 0o700 });
-  const server = await runAsTenant(actor, () =>
-    listen(host, folder + "/fixture.sock"),
+  const authorization = {
+    ...envelope,
+    space: actor.spaceId,
+    subject: actor.userId,
+    reader: "fixture_reader",
+    audience: "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001",
+    purpose: "group-observation",
+    validFrom: Math.floor(Date.now() / 1000) - 300,
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+  };
+  const restricted = delegatedReader(
+    { LocalKeyProvider },
+    { grant: authorization, check: () => {} },
+    serviceKey.toString("hex"),
+  );
+  await assert.rejects(restricted.wrap());
+  await assert.rejects(
+    restricted.unwrap(scoped.record, { ...scoped.ctx, spaceId: "other" }),
+  );
+  await assert.rejects(
+    restricted.unwrap(scoped.record, { ...scoped.ctx, version: 2 }),
+  );
+  await assert.rejects(
+    restricted.unwrap({ ...scoped.record, wrappedKey: "other" }, scoped.ctx),
+  );
+  const incorrect = delegatedReader(
+    { LocalKeyProvider },
+    { grant: authorization, check: () => {} },
+    randomBytes(32).toString("hex"),
+  );
+  await assert.rejects(incorrect.unwrap(scoped.record, scoped.ctx));
+  console.log(
+    "PASS single-Space envelope rejects a different Space, rotation, replacement, wrong key and writes",
+  );
+  const grant = folder + "/grant.json";
+  const issue = (value) =>
+    writeFileSync(grant, JSON.stringify(value), { mode: 0o400, flag: "wx" });
+  issue(authorization);
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("./probe_origin.mjs", import.meta.url)), db],
+    {
+      cwd: folder,
+      stdio: ["pipe", "pipe", "inherit"],
+      env: { PATH: process.env.PATH, HOME: folder },
+      timeout: 45000,
+    },
+  );
+  const exited = once(child, "exit");
+  child.stdin.end(
+    JSON.stringify({
+      reader: url("fixture_reader", pwd),
+      key: serviceKey.toString("hex"),
+    }),
   );
   try {
+    const ready = await Promise.race([once(child.stdout, "data"), exited]);
+    assert.equal(ready[0]?.toString(), "ready\n");
     const test = fileURLToPath(
       new URL("./probe_prisma_flow.py", import.meta.url),
     );
-    const { stdout } = await promisify(execFile)(
+    const downstream = promisify(execFile)(
       python,
       ["-IB", test, parent.id, response.id],
       {
@@ -283,6 +366,10 @@ try {
         timeout: 20000,
       },
     );
+    downstream.child.stdin.end(
+      JSON.stringify({ [parent.id]: text, [response.id]: reply }),
+    );
+    const { stdout } = await downstream;
     process.stdout.write(stdout);
     const list = () =>
       new Promise((resolve, reject) => {
@@ -306,8 +393,17 @@ try {
     console.log(
       "PASS live socket refuses disabled or expired login on a pooled connection",
     );
+    unlinkSync(grant);
+    assert.equal(await list(), "");
+    issue({ ...authorization, subject: "other" });
+    assert.equal(await list(), "");
+    console.log(
+      "PASS independent Rakazo origin refuses revoked or rebound authority while the same client is running",
+    );
   } finally {
-    server.close();
+    child.kill("SIGTERM");
+    const [code] = await exited;
+    assert.equal(code, 0);
   }
   await assert.rejects(
     runAsTenant({ ...actor, userId: "someone" }, () => project(src, query)),

@@ -12,6 +12,7 @@ from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 
+import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -109,6 +110,16 @@ async def run(root):
         "bind": "127.0.0.1",
         "port": 0,
     }
+    async with await listener(dest, tls | {"source": "127.0.0.2"}) as server:
+        tls["port"] = server.sockets[0].getsockname()[1]
+        try:
+            await send(tls, first)
+        except (ValueError, ConnectionError):
+            pass
+        else:
+            raise AssertionError("mTLS accepted a different source address")
+        assert not Path(dest["db"]).exists()
+    tls["source"] = "127.0.0.1"
     async with await listener(dest, tls) as server:
         tls["port"] = server.sockets[0].getsockname()[1]
         try:
@@ -132,15 +143,47 @@ async def run(root):
     denied(accept, renewal_db, first, now + 46)
     denied(verify, renewal_db, q, now + 166)
     token = token_hex(32)
-    auth = {"t3": sha256(token.encode()).hexdigest(), "rakazo": token_hex(32)}
+    origin_token = token_hex(32)
+    auth = {
+        "t3": sha256(token.encode()).hexdigest(),
+        "rakazo": sha256(origin_token.encode()).hexdigest(),
+    }
+    peers = {"t3": "127.0.0.1", "rakazo": "127.0.0.2"}
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         host = "127.0.0.1:" + str(sock.getsockname()[1])
         trust = ssl.create_default_context(cafile=str(cert))
+        for wrong in (
+            {"t3": "127.0.0.1"},
+            peers | {"t3": "0.0.0.0"},
+            peers | {"t3": peers["rakazo"]},
+        ):
+            try:
+                build(None, host, auth, None, None, observations=dest, peers=wrong)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid origin binding")
+        app = build(None, host, auth, None, None, observations=dest, peers=peers)
         async with (
-            https(root, build(None, host, auth, None, None, observations=dest), sock),
+            https(root, app, sock),
             client("https://" + host + "/mcp", token, trust) as c,
         ):
+            async with httpx.AsyncClient(verify=trust, trust_env=False) as http:
+                for extra in (
+                    {},
+                    {"X-Forwarded-For": peers["rakazo"]},
+                    {"Forwarded": "for=" + peers["rakazo"]},
+                ):
+                    r = await http.post(
+                        "https://" + host + "/mcp",
+                        headers={"Authorization": "Bearer " + origin_token, **extra},
+                        json={},
+                    )
+                    assert r.status_code == 401
+            print(
+                "PASS mTLS and MCP bind source addresses, cross-role token and forwarding headers denied"
+            )
             result = await invoke(c, "verify_observation", **q)
             assert (
                 result["observed"]

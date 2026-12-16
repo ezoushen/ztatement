@@ -36,6 +36,35 @@ def scope(cfg):
     return digest(values)
 
 
+def content_digest(payload, digest_feed):
+    if digest_feed:
+        require(
+            set(payload)
+            == {"role", "author", "messageId", "replyToMessageId", "textSha256"}
+            and set(payload["author"]) == {"id"}
+        )
+        value = payload["textSha256"]
+        require(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value))
+        return value
+    require("textSha256" not in payload)
+    blocks = payload["blocks"]
+    if (
+        len(blocks) != 1
+        or set(blocks[0]) != {"kind", "text"}
+        or blocks[0]["kind"] != "text"
+    ):
+        return None
+    text = blocks[0]["text"]
+    if (
+        not isinstance(text, str)
+        or not text.strip()
+        or payload.get("replyQuote")
+        or payload.get("replyQuotes")
+    ):
+        return None
+    return sha256(text.encode()).hexdigest()
+
+
 class Store:
     def __init__(self, cfg, key):
         require(key.public_key().public_bytes_raw().hex() == cfg["public"])
@@ -101,20 +130,8 @@ class Store:
                 or (p.get("author") or {}).get("id") != self.cfg["subject"]
             ):
                 return
-            blocks = p["blocks"]
-            if (
-                len(blocks) != 1
-                or set(blocks[0]) != {"kind", "text"}
-                or blocks[0]["kind"] != "text"
-            ):
-                return
-            text = blocks[0]["text"]
-            if (
-                not isinstance(text, str)
-                or not text.strip()
-                or p.get("replyQuote")
-                or p.get("replyQuotes")
-            ):
+            text_hash = content_digest(p, self.cfg.get("digestFeed") is True)
+            if text_hash is None:
                 return
             stamp = datetime.fromisoformat(event["createdAt"])
             require(stamp.tzinfo is not None)
@@ -128,7 +145,7 @@ class Store:
                 "scope": scope(self.cfg),
                 "messageId": mid,
                 "replyTo": parent or "",
-                "textSha256": sha256(text.encode()).hexdigest(),
+                "textSha256": text_hash,
                 "created": created,
                 "seq": seq,
             }

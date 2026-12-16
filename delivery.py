@@ -174,6 +174,8 @@ async def listener(cfg, config):
         try:
             async with asyncio.timeout(20):
                 peer(writer, config)
+                if "source" in config:
+                    require(writer.get_extra_info("peername")[0] == config["source"])
                 data = await reader.readuntil(b"\n")
                 envelope = json.loads(data)
                 async with lock:

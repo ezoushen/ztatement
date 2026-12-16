@@ -58,7 +58,34 @@ async def run(root):
             "textSha256": sha256(b"synthetic private text").hexdigest(),
         }
 
+    signed_feed = cfg | {"db": str(root / "projected.db"), "digestFeed": True}
+    projected = Store(signed_feed, key)
+    original = event(1, "owner")
+    item = original["payload"].copy()
+    del item["blocks"]
+    item.update(replyToMessageId=None, textSha256=query("owner")["textSha256"])
     store = Store(cfg, key)
+    for target, malformed in (
+        (store, item),
+        (projected, original["payload"]),
+        (projected, item | {"blocks": []}),
+        (projected, item | {"textSha256": "a" * 63}),
+        (projected, item | {"textSha256": "G" * 64}),
+        (projected, item | {"author": {"id": "user-1", "extra": True}}),
+    ):
+        try:
+            target.ingest(original | {"payload": malformed}, now)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid feed shape accepted")
+        assert target.cursor == 0
+    projected.ingest(original | {"payload": item}, now)
+    projected.db.close()
+    assert verify(signed_feed, query("owner"), now)["observed"]
+    print(
+        "PASS digest and raw inputs are distinct, rejected data cannot advance the cursor"
+    )
     for e in [
         event(1, "other", author={"id": "user-2"}),
         event(2, "bot", role="bot"),

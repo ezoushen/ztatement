@@ -134,6 +134,7 @@ def check(role, rev, manifest):
             cfg["tls"]["bind"] = "127.0.0.1"
             cfg["mcp"] = {
                 "port": port,
+                "peers": {"rakazo": "127.0.0.1", "t3": "127.0.0.2"},
                 "auth": {
                     "t3": hashlib.sha256(token.encode()).hexdigest(),
                     "rakazo": secrets.token_hex(32),
@@ -232,7 +233,8 @@ def check(role, rev, manifest):
                             "author": {"id": store["subject"]},
                             "role": "user",
                             "messageId": "sample",
-                            "blocks": [{"kind": "text", "text": text}],
+                            "replyToMessageId": None,
+                            "textSha256": args["textSha256"],
                         },
                     }
                     batch = {
@@ -297,6 +299,21 @@ def check(role, rev, manifest):
                         "Content-Type": "application/json",
                         "Accept": "application/json, text/event-stream",
                     }
+                    conn.request(
+                        "POST", "/mcp", "{}", headers | {"X-Forwarded-For": "127.0.0.2"}
+                    )
+                    assert conn.getresponse().status == 401
+                    conn.close()
+                    conn = http.client.HTTPSConnection(
+                        "127.0.0.1",
+                        port,
+                        context=ctx,
+                        timeout=3,
+                        source_address=("127.0.0.2", 0),
+                    )
+                    print(
+                        "PASS receiver role-bound listener denied the valid test token from another address"
+                    )
                     for query in (args, args | {"replyTo": "other"}):
                         request = {
                             "jsonrpc": "2.0",

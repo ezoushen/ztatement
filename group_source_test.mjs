@@ -55,7 +55,7 @@ const row = {
 let allowed = true;
 const db = {
   $queryRaw: async (sql, ...params) => {
-    assert.deepEqual(params, ["s", "t", -1, 1, "u", 32]);
+    assert.deepEqual(params, ["s", "t", -1, 1, new Date(0), "u", 32]);
     assert.match(sql.join("?"), /authorUserId/);
     return events.map(({ id, seq, type, createdAt, payload }) => ({
       id,
@@ -222,15 +222,29 @@ const host = {
 };
 const server = await listen(host, path);
 try {
-  const result = await new Promise((resolve, reject) => {
-    const sock = createConnection(path);
-    sock.on("error", reject);
-    sock.write(JSON.stringify(q) + "\n");
-    let buffer = "";
-    sock.on("data", (data) => (buffer += data));
-    sock.on("end", () => resolve(JSON.parse(buffer)));
-  });
-  assert.deepEqual(result, out);
+  const request = (body) =>
+    new Promise((resolve, reject) => {
+      const sock = createConnection(path);
+      sock.on("error", reject);
+      sock.write(JSON.stringify(body) + "\n");
+      let buffer = "";
+      sock.on("data", (data) => (buffer += data));
+      sock.on("end", () => resolve(buffer));
+    });
+  const raw = await request(q);
+  assert(!raw.includes("first") && !raw.includes("blocks"));
+  const wire = JSON.parse(raw);
+  const expected = structuredClone(out);
+  const payload = expected.events[0].payload;
+  delete payload.blocks;
+  payload.textSha256 = createHash("sha256").update("first").digest("hex");
+  assert.deepEqual(wire, expected);
+  assert.equal(await request({ ...q, subject: "other" }), "");
+  assert.equal(await request({ op: "groups", space: "s" }), "");
+  assert.equal(await request({ op: "decrypt", id: "m" }), "");
+  console.log(
+    "PASS socket returns only the checked digest, rejects overrides and arbitrary lookups",
+  );
   const tenant = tenantSource(host);
   for (const invalid of [null, { userId: "u", spaceId: "other" }]) {
     membership = invalid;
@@ -262,7 +276,7 @@ host.db.$transaction = (op, opts) =>
         $queryRaw: (parts, ...values) => {
           if (parts[0].includes("current_setting"))
             return tx.$queryRaw(parts, ...values);
-          assert.deepEqual(values, ["s", "t", -1, 0, "u", 32]);
+          assert.deepEqual(values, ["s", "t", -1, 0, new Date(0), "u", 32]);
           return [
             { id: "create", seq: 0, type: events[0].type, messageId: "m" },
           ];

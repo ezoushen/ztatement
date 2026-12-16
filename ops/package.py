@@ -16,9 +16,11 @@ common = [
 ]
 specific = {
     "source": [
+        "group_origin.mjs",
         "group_port.mjs",
         "group_source.mjs",
         "reference_check.mjs",
+        "ops/origin.mjs",
         "ops/source312.txt",
     ],
     "receiver": [

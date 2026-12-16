@@ -1,9 +1,34 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { createServer } from "node:net";
 import { dirname, isAbsolute } from "node:path";
 import { chmod, lstat } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { project, tenantSource } from "./group_source.mjs";
+
+// Keep decrypted text inside the authenticated Rakazo reader.
+async function digestPage(source, request) {
+  const list = request.op === "groups";
+  assert.deepEqual(
+    Object.keys(request).sort(),
+    list ? ["op"] : ["after", "group", "op", "thread", "through"],
+  );
+  const page = await project(source, request);
+  if (list) return page;
+  for (const event of page.events) {
+    if (event.type !== "thread.message.created") continue;
+    const { blocks, author, messageId, role, replyToMessageId } = event.payload;
+    const text = blocks[0].text;
+    event.payload = {
+      messageId,
+      author,
+      role,
+      replyToMessageId,
+      textSha256: createHash("sha256").update(text, "utf8").digest("hex"),
+    };
+  }
+  return page;
+}
 
 // The trusted host supplies the bound client and owns the private socket directory.
 export async function listen(host, path) {
@@ -14,7 +39,7 @@ export async function listen(host, path) {
   );
   const source = tenantSource(host);
   // Socket callbacks run outside the host's tenant context.
-  const read = AsyncLocalStorage.bind((request) => project(source, request));
+  const read = AsyncLocalStorage.bind((request) => digestPage(source, request));
   const server = createServer((socket) => {
     socket.setTimeout(15000, () => socket.destroy());
     socket.on("error", () => socket.destroy());

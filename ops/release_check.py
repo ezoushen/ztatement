@@ -75,6 +75,7 @@ def generate(folder, feed=None):
         return query(feed, q)
 
     if feed:
+        cfg["digestFeed"] = True
         try:
             query(feed | {"uid": -1}, {"op": "groups"})
         except ValueError:

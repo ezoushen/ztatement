@@ -18,6 +18,7 @@ const db = {
           threadId,
           cursor - 1,
           cursor,
+          new Date(0),
           subject,
           32,
         ]);

@@ -62,7 +62,11 @@ async def check(root):
         "collector": "fixture",
         "public": key.public_key().public_bytes_raw().hex(),
     }
-    source = common | {"directory": str(src), "activatedAt": int(time.time()) - 300}
+    source = common | {
+        "directory": str(src),
+        "activatedAt": int(time.time()) - 300,
+        "digestFeed": True,
+    }
     mirror = common | {"directory": str(receiver_dir)}
     bound = mirror | {"group": "g", "thread": "room", "replica": True}
     bound["db"] = str(receiver_dir / (scope(bound) + ".db"))
@@ -80,6 +84,8 @@ async def check(root):
         {"op": "batch", "group": "g", "thread": "room", "after": -1, "through": 2}
     )
     plan_id, reply_id = sys.argv[1:]
+    expected = json.load(sys.stdin)
+    assert set(expected) == {plan_id, reply_id}
     assert [e["payload"]["messageId"] for e in page["events"]] == [plan_id, reply_id]
     matched = {}
     with socket.socket() as sock:
@@ -110,8 +116,12 @@ async def check(root):
                 p = event["payload"]
                 assert event["threadId"] == "room" and event["spaceId"] == "s"
                 assert p["author"]["id"] == "person" and p["role"] == "user"
-                text = p["blocks"][0]["text"]
                 mid, parent = p["messageId"], p["replyToMessageId"]
+                text = expected[mid]
+                assert (
+                    "blocks" not in p
+                    and p["textSha256"] == sha256(text.encode()).hexdigest()
+                )
                 assert parent == (None if mid == plan_id else plan_id)
                 q = {
                     "messageId": mid,
@@ -142,7 +152,7 @@ async def check(root):
             for m in matched.values()
         )
     print(
-        "PASS PG16 encrypted rows -> Prisma tenant -> Unix socket -> two isolated stores -> pinned mTLS -> HTTPS MCP -> project stdio transport, exact root/reply and three denials"
+        "PASS PG16 encrypted rows -> Prisma tenant -> digest-only Unix socket -> two isolated stores -> pinned mTLS -> HTTPS MCP -> project stdio transport, exact root/reply and three denials"
     )
     return matched
 

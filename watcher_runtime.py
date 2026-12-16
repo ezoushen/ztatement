@@ -138,9 +138,12 @@ async def receiver(cfg):
         "replica": True,
     }
     bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
-    tls = cfg["tls"]
+    peers = endpoint["peers"]
+    tls = cfg["tls"] | {"source": peers["rakazo"]}
     host = tls["bind"] + ":" + str(endpoint["port"])
-    app = build(None, host, endpoint["auth"], None, None, observations=bound)
+    app = build(
+        None, host, endpoint["auth"], None, None, observations=bound, peers=peers
+    )
     server = uvicorn.Server(
         uvicorn.Config(
             app,

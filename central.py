@@ -8,6 +8,7 @@ import sys
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from hashlib import sha256
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from secrets import compare_digest, token_hex
 
@@ -152,7 +153,7 @@ def role_server(pins, role, folder, status):
     return server
 
 
-def build(pins, host, auth, folder, status, *, observations=None):
+def build(pins, host, auth, folder, status, *, observations=None, peers=None):
     if observations is not None:
         from observations import server
     require(
@@ -160,6 +161,18 @@ def build(pins, host, auth, folder, status, *, observations=None):
         and len(set(auth.values())) == len(auth)
     )
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
+    if peers is not None:
+        require(set(peers) == set(auth) and peers["t3"] != peers["rakazo"])
+        require(peers.get("grok", peers["rakazo"]) == peers["rakazo"])
+        local = ip_address(host.rsplit(":", 1)[0])
+        network = ip_network("127.0.0.0/8" if local.is_loopback else "100.64.0.0/10")
+        require(
+            local in network
+            and all(
+                isinstance(ip, str) and ip_address(ip) in network
+                for ip in peers.values()
+            )
+        )
     managers = {
         role: StreamableHTTPSessionManager(
             server(observations)
@@ -197,6 +210,10 @@ def build(pins, host, auth, folder, status, *, observations=None):
                 fingerprint = sha256(tokens[0][7:]).hexdigest()
                 for role, expected in auth.items():
                     if compare_digest(expected, fingerprint):
+                        if peers is not None and (
+                            not scope.get("client") or scope["client"][0] != peers[role]
+                        ):
+                            break
                         return await managers[role].handle_request(scope, receive, send)
             await Response(status_code=401)(scope, receive, send)
 
