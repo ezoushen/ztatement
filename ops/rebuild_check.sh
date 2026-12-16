@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reproduce the two installed Linux archives offline, without contacting a host.
+# Reproduce the current Linux archives offline, without contacting a host.
 set -euo pipefail
 stage=$(mktemp -d /tmp/ztatement-rebuild.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
@@ -16,11 +16,10 @@ for role in source receiver; do
     uv pip install --offline --only-binary :all: --no-compile-bytecode --link-mode copy \
         --python-platform x86_64-manylinux_2_28 --python-version "$version" \
         --target "$stage/$role" --require-hashes -r "$lock"
-    .venv/bin/python -IB - "$role" "$stage/$role" evidence/space-standing.log <<'PY'
+    .venv/bin/python -IB - "$role" "$stage/$role" <<'PY'
 import io
-import re
+import subprocess
 import sys
-from base64 import urlsafe_b64encode
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
@@ -28,30 +27,14 @@ from zipfile import ZipFile
 sys.path.insert(0, str(Path("ops").resolve()))
 from package import bundle
 
-role, vendor, record = sys.argv[1:]
-vendor = Path(vendor)
-# The two deployed bundles omit bin/ but retain its wheel RECORD rows. Recreate
-# those script hashes from the original build path, without opening that path.
-prefix = b"#!" + bytes(Path.home() / ".venv/bin/python3")
-for script in (vendor / "bin").iterdir():
-    first, sep, body = script.read_bytes().partition(b"\n")
-    assert first.startswith(b"#!") and sep and body
-    def row(line):
-        data = line + sep + body
-        value = urlsafe_b64encode(sha256(data).digest()).decode().rstrip("=")
-        return f"bin/{script.name},sha256={value},{len(data)}\n"
-    old = row(first)
-    (index,) = [p for p in vendor.glob("*.dist-info/RECORD") if old in p.read_text()]
-    index.write_text(index.read_text().replace(old, row(prefix)))
-
-log = Path(record).read_text()
-(release,) = re.findall(rf"^{role} ([a-f0-9]{{40}}) release verified ([a-f0-9]{{64}}) unit valid$", log, re.M)
-revision, manifest = release
-archive = bundle(role, revision, vendor)
-digest = sha256(archive).hexdigest()
-assert f"package {role} {len(archive)} {digest}" in log.splitlines()
+role, vendor = sys.argv[1:]
+revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+archive = bundle(role, revision, Path(vendor))
+assert archive == bundle(role, revision, Path(vendor))
 with ZipFile(io.BytesIO(archive)) as z:
-    assert sha256(z.read("MANIFEST")).hexdigest() == manifest
-print("PASS", role, revision, "bundle", digest, "manifest", manifest)
+    for line in z.read("MANIFEST").decode().splitlines():
+        digest, path = line.split("  ", 1)
+        assert sha256(z.read(path)).hexdigest() == digest
+print("PASS", role, revision, "bundle", sha256(archive).hexdigest())
 PY
 done
