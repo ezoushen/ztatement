@@ -24,16 +24,22 @@ The source checks the account and signs a receipt that binds the message ID, par
 
 ## Install and use
 
-With Git, Python 3.13 and [uv](https://docs.astral.sh/uv/), run the local example on macOS or Linux.
+Clone the repository and run the isolated demo with Docker and the Compose plugin.
 
 ```sh
 git clone https://github.com/ezoushen/ztatement.git
 cd ztatement
+./setup.sh
+```
+
+The demo uses two synthetic sources and an HTTPS receiver. It prints `PASS` and exits without publishing ports or creating credentials for a live system.
+
+For a native setup with Python 3.13 and [uv](https://docs.astral.sh/uv/), run these commands from the repository root.
+
+```sh
 uv sync --locked --group attestor
 .venv/bin/python -IB tests/runtime/multi_source_test.py
 ```
-
-The example starts two synthetic sources and a receiver on loopback. It checks that clients can verify only the sources they’re allowed to access, prints `PASS` and exits. It needs no accounts or credentials.
 
 To check a real message, connect to a configured receiver and call `verify_observation`. This example checks a root message containing exactly `hello` with no trailing newline.
 
@@ -50,6 +56,8 @@ Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` t
 
 ## Configuration
 
+The demo needs no configuration. For a persistent Linux receiver, prepare the [Docker configuration directory](docs/docker.md#run-a-receiver) and run `./setup.sh receiver`.
+
 1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The included adapter reads Rakazo events.
 2. **Receiver** — Set the audience and register each collector’s ID, account, public key, address and TLS fingerprint in `store.sources`. Configure the HTTPS hostname and certificates. Use `mcp.sourceAccess` and `mcp.toolAccess` to limit each client. See the [example binding](docs/receiver.md#example-binding).
 3. **Client** — Set the MCP URL to your receiver’s `https://<hostname>:<port>/mcp` endpoint. Store a unique bearer token in the client’s secret store and its SHA-256 digest in `mcp.auth` on the receiver.
@@ -60,6 +68,7 @@ Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` t
 | --- | --- |
 | Message flow and trust assumptions | [Architecture](docs/architecture.md) · [Interactive map](visuals/architecture.html) |
 | Requests, replies and results | [Verification](docs/verification.md) |
+| Containers and persistent state | [Docker setup](docs/docker.md) |
 | TLS, credentials and source permissions | [Receiver configuration](docs/receiver.md) |
 | Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |

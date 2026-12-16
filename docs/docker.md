@@ -1,0 +1,45 @@
+# Docker setup
+
+Use a current Docker Engine with BuildKit and the Docker Compose plugin. Run commands from the repository root. The first build downloads the base images and dependencies pinned in `uv.lock`.
+
+## Try the demo
+
+```sh
+./setup.sh
+```
+
+The demo starts an HTTPS MCP receiver, two synthetic sources and test clients inside a single container with loopback networking. It checks access restrictions, expiry, tampering, replay, restart and revocation. The negative tests can produce warnings about unavailable tools. Look for the final `PASS` lines and exit status zero. Compose removes the container when it exits.
+
+## Run a receiver
+
+Use a Linux Docker host with a private interface reachable by the approved sources and clients. The receiver uses host networking to preserve peer addresses. It listens directly on the address and ports in the binding. Restrict access with the host firewall before starting it. Docker Desktop and virtual machines can change the addresses seen by the receiver.
+
+1. Prepare a dedicated configuration directory outside Git. The default is `.local/receiver/`. For another location, export `ZTATEMENT_CONFIG_DIR` with an absolute path.
+2. Create `binding.json` there using the [receiver binding](receiver.md#example-binding). Set `role` to `receiver`, `store.directory` to `/data`, and `tls.bind` to the actual private IPv4 address on the Docker host. Replace all placeholders, including the source identities, allowed peer addresses, token digests and hostname.
+3. Put the TLS files in the same directory and reference them by their container paths. The receiver runs as UID and GID 10001. Grant it directory traversal and read access to the required files. Keep private keys inaccessible to other users.
+
+| Binding field | Example container path | Purpose |
+| --- | --- | --- |
+| `tls.cert` | `/config/receiver.pem` | Receiver certificate for snapshot delivery |
+| `tls.key` | `/config/receiver.key` | Delivery private key |
+| `tls.ca` | `/config/sources.pem` | Trusted source certificate bundle |
+| `tls.serverCert` | `/config/https.pem` | HTTPS chain for the MCP hostname |
+| `tls.serverKey` | `/config/https.key` | HTTPS private key |
+
+```sh
+./setup.sh receiver
+docker compose ps receiver
+docker compose logs --tail 50 receiver
+```
+
+The setup command waits for both listeners. A healthy container still needs a fresh signed delivery from a separately operated [source](architecture.md). Check a [known message and reply](verification.md) from an authorized client. Never place source signing keys or raw client tokens in the receiver directory.
+
+## Update or stop
+
+The configuration mounts read-only at `/config`. After editing files in place, recreate the receiver to load them. The named `state` volume preserves the replica databases across replacements. A restart requires a fresh snapshot before lookups succeed.
+
+```sh
+docker compose up --force-recreate --wait receiver
+```
+
+To stop and remove the container while keeping its state, run `docker compose --profile receiver down`. Avoid `--volumes` unless you intend to discard the stored replicas.

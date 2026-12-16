@@ -1,0 +1,48 @@
+x-runtime: &runtime
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:mode=1777,size=32m
+
+services:
+  demo:
+    <<: *runtime
+    build:
+      context: .
+      target: demo
+    network_mode: none
+
+  receiver:
+    <<: *runtime
+    profiles: [receiver]
+    build:
+      context: .
+      target: receiver
+    network_mode: host
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -IBc
+        - |
+          import json, socket
+          with open("/config/binding.json") as f:
+              cfg = json.load(f)
+          for section in ("tls", "mcp"):
+              socket.create_connection((cfg["tls"]["bind"], cfg[section]["port"]), 2).close()
+      interval: 30s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 5s
+    volumes:
+      - type: bind
+        source: ${ZTATEMENT_CONFIG_DIR:-./.local/receiver}
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - state:/data
+
+volumes:
+  state:
