@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { issue } from "./site_issue.mjs";
-import { delegatedReader } from "../group_origin.mjs";
+import { issueApproved } from "./site_decision.mjs";
+import { writeFileSync } from "node:fs";
+import { envelopeId, delegatedReader } from "../group_origin.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -283,16 +285,34 @@ try {
       await assert.rejects(issueOne(() => ({ ...decision, ...diff })));
     }
     assert.equal(calls, 0);
-    let permit = decision;
-    const once = () => {
-      assert(permit);
-      const value = permit;
-      permit = null;
-      return value;
+    const approved = async (dir) => {
+      await c.query("BEGIN READ ONLY");
+      try {
+        return await issueApproved(tx, receipt, dir, provider, observerKey);
+      } finally {
+        await c.query("ROLLBACK");
+      }
     };
-    const grant = await issueOne(once);
+    const stageDecision = (envelope) => {
+      const dir = mkdtempSync(path.join(testDir, "approval-"));
+      writeFileSync(
+        path.join(dir, "approved.json"),
+        JSON.stringify({ ...decision, envelope }),
+        { mode: 0o600 },
+      );
+      return dir;
+    };
+    const wrong = stageDecision("0".repeat(64));
+    await assert.rejects(approved(wrong));
+    await assert.rejects(approved(wrong), { code: "EEXIST" });
+    assert.equal(calls, 0);
+    const dir = stageDecision(envelopeId(record, ctx));
+    const grant = await approved(dir);
     assert(transient.every((v) => v === 0));
-    await assert.rejects(issueOne(once));
+    await assert.rejects(approved(dir), { code: "EEXIST" });
+    console.log(
+      "PASS durable operator decision, changed envelope denied before unwrap, failed and successful grants cannot replay",
+    );
     assert.equal(calls, 1);
     const limited = delegatedReader(
       { LocalKeyProvider },

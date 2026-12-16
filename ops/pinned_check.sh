@@ -41,6 +41,7 @@ if [[ $# -eq 2 ]]; then
 fi
 node group_source_test.mjs
 node group_origin_test.mjs
+node ops/site_decision_test.mjs
 node provider_test.mjs
 "$R/node_modules/.bin/tsx" probe_sidecar.mjs "$R"
 .venv/bin/python -IB probe_stream.py "$R"
