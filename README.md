@@ -26,22 +26,35 @@ The source checks the account and signs a receipt that binds the message ID, par
 
 ## Install and use
 
-Clone the repository and run the isolated demo with Docker and the Compose plugin.
+### Local installation
+
+Install only the image you need with Docker and the Compose plugin. This example builds the isolated demo. Setup starts no services and registers no clients.
 
 ```sh
 git clone https://github.com/ezoushen/ztatement.git
 cd ztatement
-./setup.sh
+./setup.sh demo
 ```
 
-The demo uses two synthetic sources and an HTTPS receiver. It prints `PASS` and exits without publishing ports or creating credentials for a live system.
-
-For a native setup with Python 3.13 and [uv](https://docs.astral.sh/uv/), run these commands from the repository root.
+Run the demo separately. It checks two synthetic sources and an HTTPS MCP receiver, prints `PASS` and exits without publishing ports. For native testing, see [development](docs/development.md).
 
 ```sh
-uv sync --locked --group attestor
-.venv/bin/python -IB tests/runtime/multi_source_test.py
+docker compose run --rm --no-deps demo
 ```
+
+### Deploy and connect
+
+Run only the steps for each host. The demo is optional. Configure each role before deploying it.
+
+| Role | Install | Deploy or register |
+| --- | --- | --- |
+| [MCP server](docs/docker.md#run-a-receiver) | `./setup.sh receiver` | `./deploy.sh receiver` |
+| [Source](docs/source.md) | `./setup.sh source` | `./deploy.sh source` with a local feed |
+| [Client plugin](docs/client.md) | No server image required | Register the MCP endpoint and install the skill |
+
+For Codex, register both components with `python3 ops/clients/register_codex.py https://receiver.example.invalid:8443/mcp`. Replace the example URL and provide `ZTATEMENT_TOKEN` through the client environment. Other hosts can [register them separately](docs/client.md#other-hosts).
+
+### Verify a message
 
 To check a real message, connect to a configured receiver and call `verify_observation`. This example checks a root message containing exactly `hello` with no trailing newline.
 
@@ -58,7 +71,7 @@ Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` t
 
 ## Configuration
 
-The demo needs no configuration. For a persistent Linux receiver, prepare the [Docker configuration directory](docs/docker.md#run-a-receiver) and run `./setup.sh receiver`.
+The demo needs no configuration. Keep live bindings and credentials outside the repository.
 
 1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The included adapter reads Rakazo events.
 2. **Receiver** — Set the audience and register each collector’s ID, account, public key, address and TLS fingerprint in `store.sources`. Configure the HTTPS hostname and certificates. Use `mcp.sourceAccess` and `mcp.toolAccess` to limit each client. See the [example binding](docs/receiver.md#example-binding).
@@ -70,7 +83,7 @@ The demo needs no configuration. For a persistent Linux receiver, prepare the [D
 | --- | --- |
 | Message flow and trust assumptions | [Architecture](docs/architecture.md) · [Interactive map](visuals/architecture.html) |
 | Requests, replies and results | [Verification](docs/verification.md) |
-| Containers and persistent state | [Docker setup](docs/docker.md) |
+| Deployment and registration | [MCP server](docs/docker.md) · [Source](docs/source.md) · [Client plugin](docs/client.md) |
 | TLS, credentials and source permissions | [Receiver configuration](docs/receiver.md) |
 | Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |

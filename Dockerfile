@@ -18,5 +18,8 @@ FROM runtime AS demo
 COPY --chmod=u=rwX,go=rX tests/ tests/
 CMD ["tests/runtime/direct_https_test.py"]
 
+FROM runtime AS source
+CMD ["ztatement/runtime/watcher_runtime.py", "/config/binding.json", "source"]
+
 FROM runtime AS receiver
-CMD ["ztatement/runtime/watcher_runtime.py", "/config/binding.json"]
+CMD ["ztatement/runtime/watcher_runtime.py", "/config/binding.json", "receiver"]

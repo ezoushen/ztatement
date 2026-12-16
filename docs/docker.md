@@ -2,10 +2,15 @@
 
 Use a current Docker Engine with BuildKit and the Docker Compose plugin. Run commands from the repository root. The first build downloads the base images and dependencies pinned in `uv.lock`.
 
+## Install one image
+
+Run `./setup.sh receiver` on the MCP host and `./setup.sh source` on each [source host](source.md). Each command builds only the named image. Use the same Compose project name and Docker context for installation and deployment on each host. Client machines need only [registration](client.md).
+
 ## Try the demo
 
 ```sh
-./setup.sh
+./setup.sh demo
+docker compose run --rm --no-deps demo
 ```
 
 The demo starts an HTTPS MCP receiver, two synthetic sources and test clients inside a single container with loopback networking. It checks access restrictions, expiry, tampering, replay, restart and revocation. The negative tests can produce warnings about unavailable tools. Look for the final `PASS` lines and exit status zero. Compose removes the container when it exits.
@@ -27,19 +32,19 @@ Use a Linux Docker host with a private interface reachable by the approved sourc
 | `tls.serverKey` | `/config/https.key` | HTTPS private key |
 
 ```sh
-./setup.sh receiver
+./deploy.sh receiver
 docker compose ps receiver
 docker compose logs --tail 50 receiver
 ```
 
-The setup command waits for both listeners. A healthy container still needs a fresh signed delivery from a separately operated [source](architecture.md). Check a [known message and reply](verification.md) from an authorized client. Never place source signing keys or raw client tokens in the receiver directory.
+The deployment command uses the installed image and waits for both listeners. A healthy container still needs a fresh signed delivery from a separately operated [source](source.md). Check a [known message and reply](verification.md) from an authorized client. Never place source signing keys or raw client tokens in the receiver directory.
 
 ## Update or stop
 
-The configuration mounts read-only at `/config`. After editing files in place, recreate the receiver to load them. The named `state` volume preserves the replica databases across replacements. A restart requires a fresh snapshot before lookups succeed.
+The configuration mounts read-only at `/config`. For a code update, build the new image first. After a build or configuration edit, recreate the receiver to load them. The named `state` volume preserves the replica databases across replacements. A restart requires a fresh snapshot before lookups succeed.
 
 ```sh
-docker compose up --force-recreate --wait receiver
+./deploy.sh receiver
 ```
 
-To stop and remove the container while keeping its state, run `docker compose --profile receiver down`. Avoid `--volumes` unless you intend to discard the stored replicas.
+To stop and remove the container while keeping its state, run `docker compose rm --stop receiver`. Avoid `--volumes` unless you intend to discard the stored replicas.

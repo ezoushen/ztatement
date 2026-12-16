@@ -1,0 +1,54 @@
+# Deploy a source
+
+Each source signs observations for one account and audience and sends snapshots to the [MCP receiver](receiver.md). Deploy one instance per collector. Only the source needs the observation signing key. It opens no HTTP listener.
+
+## Supply a local feed
+
+Use a Linux host running an authorized event provider. The source image includes the watcher and publisher. The provider is a separate prerequisite because it controls account identity and access to messages. For Rakazo, review the [account and scope requirements](space-origin.md) and [group feed](../adapters/rakazo/group_port.mjs) and [host entry point](../ops/origin.mjs) before enabling access.
+
+Mount a dedicated directory containing the provider's Unix socket. The watcher checks its peer UID and sends newline-delimited JSON requests for `groups` and `batch`. The [collector](../ztatement/runtime/watcher_runtime.py) and [group reader](../ztatement/runtime/space_watcher.py) define the cursor and event contract. With `digestFeed` enabled, a creation carries the author, role, message ID, parent ID and exact text digest. A root has `replyToMessageId: null` in the feed and `replyTo: ""` in an MCP query.
+
+## Configure the source host
+
+Build with `./setup.sh source`. Set `ZTATEMENT_SOURCE_DIR` and `ZTATEMENT_FEED_DIR` to absolute directories on the Docker host. They default to `.local/source` and `.local/feed`. Mounts are read-only at `/config` and `/feed`. For the example Rakazo entry point, use the provider directory and set `feed.socket` to `/feed/space-provider.sock`. Permit UID 10001 to read the configuration and connect to the socket.
+
+Create `binding.json` in the source configuration directory. Replace the example identities, timestamps, addresses, UID and key material. Set `activatedAt` to the authorized start time in Unix seconds. Existing threads start at the first observed cursor. Do not backdate a grant.
+
+```json
+{
+  "role": "source",
+  "store": {
+    "directory": "/data",
+    "collector": "alpha",
+    "space": "team",
+    "subject": "owner",
+    "audience": "urn:example:review",
+    "public": "<32-byte Ed25519 public key in lowercase hex>",
+    "activatedAt": 0,
+    "digestFeed": true
+  },
+  "signingKey": "/config/observer.key",
+  "feed": {"socket": "/feed/events.sock", "uid": 10002},
+  "tls": {
+    "host": "10.10.0.1",
+    "port": 8445,
+    "cert": "/config/source.pem",
+    "key": "/config/source.key",
+    "ca": "/config/receiver.pem",
+    "peer": "<SHA-256 of the receiver delivery certificate in DER form, lowercase hex>"
+  }
+}
+```
+
+Use a raw 32-byte Ed25519 private key readable only by the container user (mode 0400 or 0600). Protect the TLS private key separately. Match the collector, space, subject, audience and public key to the receiver registry. The receiver pins this source's TLS certificate and address. The source pins the receiver's delivery certificate, whose subject alternative name must match `tls.host`.
+
+## Start and verify
+
+```sh
+./deploy.sh source
+docker compose logs --tail 50 source
+```
+
+The watcher polls every 15 seconds. Health requires a successful poll within 90 seconds, including acknowledgement of any snapshots due. An empty group list can pass. Send a new test message after activation and [verify it from a client](verification.md). If you see `SOURCE_UNAVAILABLE`, check the socket UID, feed format, TLS identities and receiver reachability.
+
+Use `docker compose stop source` to stop collection. Preserve the `source-state` volume for cursor continuity. Stopping collection does not immediately revoke still-fresh snapshots.

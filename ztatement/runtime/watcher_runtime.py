@@ -114,10 +114,13 @@ async def source(cfg, key=None):
         )
         key = Ed25519PrivateKey.from_private_bytes(path.read_bytes())
     require(key.public_key().public_bytes_raw().hex() == cfg["store"]["public"])
+    mark_poll = os.environ.get("ZTATEMENT_POLL_MARKER") == "1"
     ack = {}
     while True:
         try:
             await publish(cfg, key, lambda req: query(cfg["feed"], req), ack)
+            if mark_poll:
+                Path("/tmp/last-poll").touch()
         except Exception:  # noqa: BLE001 - retries are from committed local state
             print("SOURCE_UNAVAILABLE", flush=True)
         await asyncio.sleep(15)
@@ -323,6 +326,9 @@ async def serve(cfg, key=None):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        asyncio.run(serve(json.loads(Path(sys.argv[1]).read_bytes())))
+        config = json.loads(Path(sys.argv[1]).read_bytes())
+        if len(sys.argv) > 2:
+            require(sys.argv[2:] == [config["role"]])
+        asyncio.run(serve(config))
     except Exception:  # noqa: BLE001 - no config details in service logs
         sys.exit("Runtime unavailable")

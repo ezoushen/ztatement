@@ -7,6 +7,7 @@ x-runtime: &runtime
 
 services:
   demo:
+    profiles: [demo]
     <<: *runtime
     build:
       context: .
@@ -44,5 +45,36 @@ services:
           create_host_path: false
       - state:/data
 
+  source:
+    <<: *runtime
+    profiles: [source]
+    build:
+      context: .
+      target: source
+    network_mode: host
+    environment:
+      ZTATEMENT_POLL_MARKER: "1"
+    healthcheck:
+      test: ["CMD", "python", "-IBc", "import os, sys, time; sys.exit(time.time() - os.stat('/tmp/last-poll').st_mtime > 90)"]
+      interval: 15s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 5s
+    volumes:
+      - type: bind
+        source: ${ZTATEMENT_SOURCE_DIR:-./.local/source}
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ZTATEMENT_FEED_DIR:-./.local/feed}
+        target: /feed
+        read_only: true
+        bind:
+          create_host_path: false
+      - source-state:/data
+
 volumes:
+  source-state:
   state:
