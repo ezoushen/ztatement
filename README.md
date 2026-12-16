@@ -50,9 +50,11 @@ Run only the steps for each host. The demo is optional. Configure each role befo
 | --- | --- | --- |
 | [MCP server](docs/docker.md#run-a-receiver) | `./setup.sh receiver` | `./deploy.sh receiver` |
 | [Source](docs/source.md) | `./setup.sh source` | `./deploy.sh source` with a local feed |
-| [Client plugin](docs/client.md) | No server image required | Register the MCP endpoint and install the skill |
+| [Skills/MCP](docs/client.md) | Install the [ztatement skill](plugin/skills/ztatement/) | Register the receiver’s HTTPS MCP endpoint |
 
-For Codex, register both components with `python3 ops/clients/register_codex.py https://receiver.example.invalid:8443/mcp`. Replace the example URL and provide `ZTATEMENT_TOKEN` through the client environment. Other hosts can [register them separately](docs/client.md#other-hosts).
+### Skills/MCP
+
+Every client needs both components. The skill tells your assistant how to verify messages. The MCP connection provides the verification tools. Follow the [client setup guide](docs/client.md), then reload your client and confirm that the `ztatement` skill and `verify_observation` tool are available.
 
 ### Verify a message
 
@@ -83,7 +85,7 @@ The demo needs no configuration. Keep live bindings and credentials outside the 
 | --- | --- |
 | Message flow and trust assumptions | [Architecture](docs/architecture.md) · [Interactive map](visuals/architecture.html) |
 | Requests, replies and results | [Verification](docs/verification.md) |
-| Deployment and registration | [MCP server](docs/docker.md) · [Source](docs/source.md) · [Client plugin](docs/client.md) |
+| Deployment and registration | [MCP server](docs/docker.md) · [Source](docs/source.md) · [Skills/MCP](docs/client.md) |
 | TLS, credentials and source permissions | [Receiver configuration](docs/receiver.md) |
 | Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |
