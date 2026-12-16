@@ -6,8 +6,15 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { begin, site } from "./account_consent.mjs";
 
-export async function ceremony(onComplete, request = fetch, enrollment) {
+export async function ceremony(
+  onComplete,
+  request = fetch,
+  enrollment,
+  authorize,
+) {
   const path = "/start/" + randomBytes(24).toString("base64url");
+  const review = "/review/" + randomBytes(24).toString("base64url");
+  let pending;
   let opening = false;
   let active,
     started = false,
@@ -64,6 +71,7 @@ export async function ceremony(onComplete, request = fetch, enrollment) {
           <p>接下來會前往 <strong>${site}</strong>。請核對要求連線的應用程式名稱為 <strong>ztatement account check</strong>。</p>
           <p>Rakazo 的 mcp:use 可操作 Bot 任務。此工具只建立一次連線，確認帳號，不操作 Bot、不讀訊息，也不要求離線續期。短期權杖不會儲存。</p>
           <p>這次連結只供 ztatement 專案比對 Space 00000000000000000000000000000001 的成員資格。它不會啟用訊息讀取、變更簽署權或證明真人在場。</p>
+          ${authorize ? "<p>帳號核對後會另列讀取範圍。只有你按下核准並完成 macOS 系統驗證，站台才會簽發一次性讀取授權。</p>" : ""}
           <form method="post" action="${path}"><button>前往 Rakazo 核對帳號</button></form>`,
           );
         }
@@ -124,10 +132,60 @@ export async function ceremony(onComplete, request = fetch, enrollment) {
             return respond(403, "這次回傳不符。");
           active = undefined;
           const receipt = await callback.complete(query.href);
-          await onComplete(receipt);
+          const preview = await onComplete(receipt);
+          if (authorize) {
+            assert(/^[a-f0-9]{64}$/.test(preview.request));
+            assert.equal(preview.expiresAt, receipt.completed + 3600);
+            pending = { receipt, preview };
+            return respond(303, "請核對本次範圍。", { Location: review });
+          }
           completed = true;
           respond(303, "已完成。", { Location: "/done" });
           return;
+        }
+        if (pending && req.url === review) {
+          const { receipt, preview } = pending;
+          if (Date.now() >= (receipt.completed + 300) * 1000) {
+            pending = undefined;
+            respond(410, "本次申請已逾時，請回到 T3。");
+            return finish();
+          }
+          if (req.method === "GET") {
+            const time = (s) =>
+              new Date(s * 1000).toLocaleTimeString("zh-TW", {
+                timeZoneName: "short",
+                hour12: false,
+              });
+            return respond(
+              200,
+              `<h1>已核對你的 Rakazo 帳號</h1>
+            <p>請在本機時間 ${time(receipt.completed + 300)} 前完成核准。本次讀取至 ${time(preview.expiresAt)}，不自動續期。</p>
+            <p>來源端 簽發程式 00000000 僅在站台內重新封裝指定 Space 的當前金鑰。金鑰能解密此版 Space 內容，以下範圍由站台唯讀程式限制。</p>
+            <p>Space 00000000000000000000000000000001 的所有有效群組，只採計你帳號的純文字和直接回覆，含 API 代發。排除私訊和其他作者。另限單筆核對舊訊息 example-message-01，不補簽。</p>
+            <p>receiver 保存摘要與必要識別資料最多 14 天，僅供 ztatement 專案查驗。無逐筆真人簽章或 T3 執行權。</p>
+            <p>核准編號 <strong>${preview.request.slice(0, 12)}</strong>。請在 macOS 系統視窗核對相同編號。</p>
+            <form method="post" action="${review}"><button>核准本次一小時讀取</button></form>
+            <form method="post" action="${review}/cancel"><button>取消申請</button></form>`,
+            );
+          }
+          if (req.method === "POST") {
+            pending = undefined;
+            await authorize(receipt, preview);
+            respond(
+              200,
+              "<h1>站台已簽發本次讀取授權</h1><p>請回到 T3 告知已完成。不要提供其他資料。</p>",
+            );
+            return finish();
+          }
+        }
+        if (
+          pending &&
+          req.url === review + "/cancel" &&
+          req.method === "POST"
+        ) {
+          pending = undefined;
+          respond(200, "已取消，未核准讀取。");
+          return finish();
         }
         if (req.url === "/done" && req.method === "GET" && completed) {
           respond(
@@ -141,7 +199,7 @@ export async function ceremony(onComplete, request = fetch, enrollment) {
       handle().catch(() => {
         respond(
           403,
-          "<h1>沒有完成帳號連結</h1><p>請回到 T3。請勿提供密碼、驗證碼或登入網址。</p>",
+          "<h1>未能確認操作結果</h1><p>請回到 T3。請勿提供密碼、驗證碼或登入網址。</p>",
         );
         finish();
       });

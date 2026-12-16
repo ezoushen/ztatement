@@ -42,6 +42,8 @@ fi
 node group_source_test.mjs
 node group_origin_test.mjs
 node ops/site_decision_test.mjs
+node ops/owner_review_test.mjs
+.venv/bin/python -IB ops/site_console_test.py
 (
     cd "$R"
     env -i PATH="$PATH" HOME="$work/home" NODE_ENV=test CI=1 NO_COLOR=1 \
