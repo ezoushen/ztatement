@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { issue } from "./site_issue.mjs";
-import { issueApproved } from "./site_decision.mjs";
+import { issueApproved, reviewRequest } from "./site_decision.mjs";
 import { writeFileSync } from "node:fs";
 import { envelopeId, delegatedReader } from "../group_origin.mjs";
 import assert from "node:assert/strict";
@@ -293,11 +293,33 @@ try {
         await c.query("ROLLBACK");
       }
     };
+    const memberHash = createHash("sha256").update(user.id).digest("hex");
+    const review = async (owner = memberHash, expires = decision.expiresAt) => {
+      await c.query("BEGIN READ ONLY");
+      try {
+        return await reviewRequest(tx, receipt, owner, expires);
+      } finally {
+        await c.query("ROLLBACK");
+      }
+    };
+    await assert.rejects(review("0".repeat(64)));
+    await assert.rejects(review(memberHash, receipt.completed));
+    const request = await review();
+    assert.deepEqual(request, {
+      ...decision,
+      envelope: envelopeId(record, ctx),
+    });
+    assert(Object.isFrozen(request));
+    await assert.rejects(approved(testDir), { code: "ENOENT" });
+    assert.equal(calls, 0);
+    console.log(
+      "PASS operator review bound to prior member hash and live envelope, no approval or key access from preview",
+    );
     const stageDecision = (envelope) => {
       const dir = mkdtempSync(path.join(testDir, "approval-"));
       writeFileSync(
         path.join(dir, "approved.json"),
-        JSON.stringify({ ...decision, envelope }),
+        JSON.stringify({ ...request, envelope }),
         { mode: 0o600 },
       );
       return dir;
@@ -306,7 +328,7 @@ try {
     await assert.rejects(approved(wrong));
     await assert.rejects(approved(wrong), { code: "EEXIST" });
     assert.equal(calls, 0);
-    const dir = stageDecision(envelopeId(record, ctx));
+    const dir = stageDecision(request.envelope);
     const grant = await approved(dir);
     assert(transient.every((v) => v === 0));
     await assert.rejects(approved(dir), { code: "EEXIST" });
@@ -328,6 +350,7 @@ try {
       'INSERT INTO public.space_keys (id,"spaceId",version,"masterKeyId","wrappedKey") VALUES ($1,$2,2,$3,$4)',
       ["k2", space, record.masterKeyId, record.wrappedKey],
     );
+    await assert.rejects(review());
     await assert.rejects(issueOne(() => decision));
     assert.equal(calls, 1);
     console.log(

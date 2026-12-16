@@ -14,7 +14,7 @@ import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 const root = resolve(process.argv[2]);
-const pin = "4288e398707f98bfbcfbc80370cf66c2c575569a";
+const pin = "b26b8a8695f3c0a72e3343d895efa334447a9929";
 const source = (path) =>
   execFileSync("git", ["-C", root, "show", pin + ":packages/db/" + path], {
     encoding: "utf8",

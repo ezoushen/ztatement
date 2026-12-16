@@ -8,8 +8,8 @@ fi
 test -x .venv/bin/python
 test "$(node --version)" = v24.24.0
 test "$(pnpm --version)" = 12.18.0
-pin=4288e398707f98bfbcfbc80370cf66c2c575569a
-lock=49224754e3a001c6dfdbf9a51239c62980f2a5c9406b405da8e14d7607e4c361
+pin=b26b8a8695f3c0a72e3343d895efa334447a9929
+lock=7af624a79975afe50ec4786625bcdae119b2fa855d40fa5469d857f7c1dd0394
 work=$(mktemp -d /tmp/ztatement-check.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 R="$work/rakazo"
@@ -42,6 +42,15 @@ fi
 node group_source_test.mjs
 node group_origin_test.mjs
 node ops/site_decision_test.mjs
+(
+    cd "$R"
+    env -i PATH="$PATH" HOME="$work/home" NODE_ENV=test CI=1 NO_COLOR=1 \
+        ./node_modules/.bin/vitest run \
+        packages/adapters/src/secrets/vault/vault-values.test.ts \
+        packages/adapters/src/secrets/key-provider-conformance.test.ts \
+        packages/db/src/encryption/content-keys.test.ts
+)
+"$R/node_modules/.bin/tsx" ops/vault_check.mjs "$R"
 node provider_test.mjs
 "$R/node_modules/.bin/tsx" probe_sidecar.mjs "$R"
 .venv/bin/python -IB probe_stream.py "$R"

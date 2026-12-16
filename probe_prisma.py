@@ -13,7 +13,7 @@ from pathlib import Path
 
 repo = Path(sys.argv[1]).resolve()
 here = Path(__file__).resolve().parent
-pin = "4288e398707f98bfbcfbc80370cf66c2c575569a"
+pin = "b26b8a8695f3c0a72e3343d895efa334447a9929"
 assert sys.flags.optimize == 0
 assert sys.argv[2:] in ([], ["--rehearsal"], ["--account"])
 pair = json.load(sys.stdin) if sys.argv[2:] == ["--rehearsal"] else None

@@ -68,7 +68,7 @@ async def watcher_check(root, cfg, repo):
 
 
 repo = Path(sys.argv[1]).resolve()
-rev = "4288e398707f98bfbcfbc80370cf66c2c575569a"
+rev = "b26b8a8695f3c0a72e3343d895efa334447a9929"
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     with subprocess.Popen(
@@ -105,6 +105,7 @@ with tempfile.TemporaryDirectory() as directory:
     helper = (
         helper.replace("isDeploymentOwner: true", "isDeploymentOwner: false")
         .replace('userId: "user-1"', 'userId: "collector-1"')
+        .replace('payload("user-1")', 'payload("collector-1")')
         .replace(
             "      bot: {",
             """      chatGroup: {findFirst: vi.fn(async ({where}) => {
@@ -147,7 +148,7 @@ with tempfile.TemporaryDirectory() as directory:
     )
     setup, call = case.split("    await sendThreadMessage(")
     driver = (
-        'import {sendThreadMessage} from "./thread-target.js";\nasync function sent(nonce:string, mode="success"){\n'
+        'import {sendThreadMessage} from "./thread-dispatch.js";\nasync function sent(nonce:string, mode="success"){\n'
         + setup
         + Path(__file__)
         .with_name("probe_write.ts")

@@ -172,11 +172,11 @@ it("non-default Space invite removes the new guest's default membership",async()
   const {acceptSpaceInvite}=await import("../../../../packages/db/src/spaces/space-invites.ts");
   const entries=new Map<string,string>();
   const tx={
-    $queryRaw:vi.fn(async()=>[{allowedDomains:[]}]),
+    $queryRaw:vi.fn(async()=>[{allowGuests:true,allowedDomains:[]}]),
     spaceInvite:{
       findUnique:async()=>({id:"fixture",spaceId:"isolated",acceptedAt:null,
         expiresAt:new Date(Date.now()+60000),
-        space:{organizationId:"org",isDefault:false,organization:{allowedDomains:[]}}}),
+        space:{organizationId:"org",isDefault:false,organization:{allowGuests:true,allowedDomains:[]}}}),
       updateMany:async()=>({count:1}),
     },
     space:{findUnique:async()=>({deletingAt:null,pausedAt:null})},
@@ -188,6 +188,10 @@ it("non-default Space invite removes the new guest's default membership",async()
       },
     },
     spaceMember:{
+      count:async({where})=>{
+        expect(where).toEqual({organizationId:"org",userId:"collector"});
+        return entries.size;
+      },
       findUnique:async()=>null,
       deleteMany:async({where})=>{
         expect(where.userId).toBe("collector");

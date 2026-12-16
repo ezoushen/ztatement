@@ -15,7 +15,7 @@ const [db, addr, python] = process.argv.slice(2);
 assert(/^127\.0\.0\.1:[0-9]+$/.test(addr));
 const { Client } = createRequire(db + "/package.json")("pg");
 const { sendThreadMessage } = await import(
-  db + "/../../apps/api/src/threads/thread-target.ts"
+  db + "/../../apps/api/src/threads/thread-dispatch.ts"
 );
 const { createDb } = await import(db + "/src/database/client.ts");
 const { clearThread } = await import(db + "/src/threads/events.ts");

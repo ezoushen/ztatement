@@ -11,7 +11,49 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { envelopeId } from "../group_origin.mjs";
-import { issue } from "./site_issue.mjs";
+import { identify, issue } from "./site_issue.mjs";
+
+// For a site operator to review. No approval, secret material or provider is
+// needed here. The expected member hash comes from the previous owner check.
+export async function reviewRequest(tx, receipt, ownerHash, expiresAt) {
+  const id = await identify(tx, receipt);
+  assert.equal(
+    createHash("sha256").update(id.subject).digest("hex"),
+    ownerHash,
+  );
+  const now = Math.floor(Date.now() / 1000);
+  assert(
+    Number.isSafeInteger(expiresAt) &&
+      expiresAt > now &&
+      now >= receipt.completed,
+  );
+
+  // Same four values and compact encoding as envelopeId. Only the digest
+  // leaves PostgreSQL. Multiple generations require independent review.
+  const { rows } = await tx.query(
+    `SELECT version, encode(sha256(convert_to(
+        '[' || to_json("spaceId")::text || ',' || version::text || ',' ||
+        to_json("masterKeyId")::text || ',' || to_json("wrappedKey")::text || ']',
+        'UTF8')), 'hex') AS envelope
+     FROM public.space_keys
+     WHERE "spaceId"=$1 AND current_setting('transaction_read_only')='on'
+     LIMIT 2`,
+    [id.space],
+  );
+  assert(
+    rows.length === 1 &&
+      Number.isSafeInteger(rows[0].version) &&
+      rows[0].version > 0,
+  );
+  const { envelope } = rows[0];
+  assert(typeof envelope === "string" && /^[a-f0-9]{64}$/.test(envelope));
+  return Object.freeze({
+    ...id,
+    validFrom: receipt.completed,
+    expiresAt,
+    envelope,
+  });
+}
 
 function privateFile(path, directory, use) {
   const fd = openSync(
