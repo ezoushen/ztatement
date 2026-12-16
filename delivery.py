@@ -187,7 +187,10 @@ async def listener(cfg, config, *, intake=None):
                 data = await reader.readuntil(b"\n")
                 envelope = json.loads(data)
                 async with lock:
-                    await asyncio.to_thread(accept, cfg, envelope, int(time.time()))
+                    now = int(time.time())
+                    await asyncio.to_thread(accept, cfg, envelope, now)
+                    if "index" in cfg:
+                        cfg["index"].received(envelope["body"], now)
                 writer.write(digest(envelope).encode() + b"\n")
                 await writer.drain()
         except Exception:  # noqa: BLE001 - do not echo rejected data

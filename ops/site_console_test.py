@@ -83,3 +83,29 @@ with TemporaryDirectory() as tmp:
 print(
     "PASS one-hour review, exact identity and purpose, changed envelope, expired callback, unapproved SQL and provider isolation"
 )
+
+standing = candidate | {"expiresAt": console.UNTIL_REVOKED}
+with test.assertRaises(AssertionError):
+    console.review(candidate, ident, owner, standing=True)
+with test.assertRaises(AssertionError):
+    console.review(standing, ident, owner)
+accepted = console.review(standing, ident, owner, standing=True)
+assert accepted["request"] != preview["request"]
+with (
+    TemporaryDirectory() as tmp,
+    patch.object(console, "Path", lambda _: Path(tmp).resolve()),
+    patch.object(
+        console, "private", lambda path: path.mkdir(mode=0o700, exist_ok=True)
+    ),
+):
+    with test.assertRaises(AssertionError):
+        console.retain(candidate, "fixture", preview["request"], standing=True)
+    console.retain(standing, "fixture", accepted["request"], standing=True)
+    saved = Path(tmp) / "standing" / "approved"
+    assert saved.stat().st_mode & 0o777 == 0o600 and saved.stat().st_nlink == 1
+    assert json.loads(saved.read_bytes())["grant"] == standing
+    with test.assertRaises(FileExistsError):
+        console.retain(standing, "fixture", accepted["request"], standing=True)
+print(
+    "PASS independent standing consent, one-hour substitution refused in both directions and no overwrite"
+)

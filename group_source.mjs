@@ -169,16 +169,17 @@ export async function project({ space, subject, read, validFrom = 0 }, q) {
         groups[0].threadId === q.thread &&
         q.through <= groups[0].cursor,
     );
-    // The host decrypts payloads selected through Prisma. Filter by the linked
+    // Honor clears and invalidations across an authorization gap without
+    // decrypting any creation from that gap. Filter by the linked
     // account row first, leaving deleted rows eligible only for invalidation.
     const page = await tx.$queryRaw`
       SELECT e.id, e.seq, e.type, e."createdAt", e.payload->>'messageId' AS "messageId"
       FROM events e
       WHERE e."spaceId" = ${space} AND e."threadId" = ${q.thread}
         AND e.seq > ${q.after} AND e.seq <= ${q.through}
-        AND e."createdAt" >= ${new Date(validFrom * 1000)}
         AND (e.type IN ('thread.cleared','thread.message.deleted','thread.message.updated')
-          OR (e.type = 'thread.message.created' AND EXISTS (
+          OR (e.type = 'thread.message.created'
+          AND e."createdAt" >= ${new Date(validFrom * 1000)} AND EXISTS (
             SELECT 1 FROM messages m
             WHERE m."threadId" = e."threadId" AND m.id = e.payload->>'messageId'
               AND m."authorUserId" = ${subject} AND m.role = 'user' AND m."botId" IS NULL

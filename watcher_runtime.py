@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from delivery import MAX_BYTES, listener, send, snapshot, sweep
-from observations import FRESHNESS, scope
+from observations import FRESHNESS, SpaceIndex, scope
 from space_watcher import binding, sync_group
 from statements import require
 
@@ -132,12 +132,18 @@ async def receiver(cfg):
 
     store = cfg["store"]
     endpoint = cfg["mcp"]
-    bound = store | {
-        "group": endpoint["group"],
-        "thread": endpoint["thread"],
-        "replica": True,
-    }
-    bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
+    if endpoint.get("allGroups") is True:
+        require("group" not in endpoint and "thread" not in endpoint)
+        require(not {"db", "group", "thread", "index"} & store.keys())
+        store = store | {"index": SpaceIndex()}
+        bound = store
+    else:
+        bound = store | {
+            "group": endpoint["group"],
+            "thread": endpoint["thread"],
+            "replica": True,
+        }
+        bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
     peers = endpoint["peers"]
     tls = cfg["tls"] | {"source": peers["rakazo"]}
     host = tls["bind"] + ":" + str(endpoint["port"])

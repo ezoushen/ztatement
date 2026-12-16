@@ -6,11 +6,13 @@ let local = LAContext()
 local.touchIDAuthenticationAllowableReuseDuration = 0
 local.localizedCancelTitle = "取消讀取"
 guard local.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { exit(1) }
-guard CommandLine.arguments.count == 2 else { exit(2) }
+let standing = CommandLine.arguments.count == 3 && CommandLine.arguments[2] == "--standing"
+guard CommandLine.arguments.count == 2 || standing else { exit(2) }
 let ref = CommandLine.arguments[1]
 if ref == "--check" { exit(0) }
 guard ref.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { exit(2) }
-let reason = "核准 ztatement 本次讀取，編號 \(ref.prefix(12))。Rakazo 所有有效群組中你的訊息，含 API 代發，限一小時。"
+let duration = standing ? "常駐讀取及全群組查驗，直到撤銷" : "限一小時讀取"
+let reason = "核准 ztatement \(duration)，編號 \(ref.prefix(12))。Rakazo 所有有效群組中你的訊息，含 API 代發。"
 local.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
     exit(success ? 0 : 1)
 }

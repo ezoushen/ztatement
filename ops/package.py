@@ -21,6 +21,8 @@ specific = {
         "group_source.mjs",
         "reference_check.mjs",
         "ops/origin.mjs",
+        "ops/site_console.py",
+        "ops/standing_origin.py",
         "ops/account_match.sql",
         "ops/site_issue.mjs",
         "ops/source312.txt",

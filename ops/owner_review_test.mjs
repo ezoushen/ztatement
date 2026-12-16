@@ -16,12 +16,13 @@ const dummy = async (url) =>
         : { jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "test" } } },
   );
 
-for (const mode of ["cancel", "denied", "granted", "stale"]) {
+for (const mode of ["cancel", "denied", "granted", "stale", "standing", "substituted"]) {
   let count = 0;
+  const standing = mode === "standing" || mode === "substituted";
   const server = await ceremony(
     async (receipt) => {
       if (mode === "stale") receipt.completed -= 305;
-      return { request: "7".repeat(64), expiresAt: receipt.completed + 3600 };
+      return { request: "7".repeat(64), expiresAt: mode === "standing" ? 253402300799 : receipt.completed + 3600 };
     },
     dummy,
     undefined,
@@ -31,6 +32,7 @@ for (const mode of ["cancel", "denied", "granted", "stale"]) {
       count++;
       if (mode === "denied") throw Error();
     },
+    standing,
   );
   try {
     const local = new URL(server.url).origin;
@@ -46,6 +48,11 @@ for (const mode of ["cancel", "denied", "granted", "stale"]) {
       iss: site,
     });
     const ack = await fetch(cb, { redirect: "manual" });
+    if (mode === "substituted") {
+      assert.notEqual(ack.status, 303);
+      assert.equal(count, 0);
+      continue;
+    }
     assert.equal(ack.status, 303);
     const review = new URL(ack.headers.get("location"), local);
     assert.match(review.pathname, /^\/review\//);
@@ -56,7 +63,10 @@ for (const mode of ["cancel", "denied", "granted", "stale"]) {
       continue;
     }
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /777777777777/);
+    const html = await page.text();
+    assert.match(html, /777777777777/);
+    assert.equal(html.includes("核准常駐讀取與全群組查驗"), standing);
+    assert.equal(html.includes("核准本次一小時讀取"), !standing);
     assert.equal((await post(review, "http://example.invalid")).status, 403);
     assert.equal(count, 0);
     if (mode === "cancel") {
@@ -68,7 +78,7 @@ for (const mode of ["cancel", "denied", "granted", "stale"]) {
         assert(results.some((r) => r.value?.status === 403));
       assert.equal(
         results.filter((r) => r.value?.status === 200).length,
-        mode === "granted" ? 1 : 0,
+        mode === "granted" || standing ? 1 : 0,
       );
       assert.equal(count, 1);
     }

@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from t3_acceptance import authorization
@@ -25,6 +26,19 @@ def test(base):
     path.write_text(json.dumps(record))
     assert authorization(base, 1000) == "Bearer " + record["token"]
     assert authorization(base, 4499) == "Bearer " + record["token"]
+    check = TestCase()
+    other_file = base / "standing.json"
+    with check.assertRaises(FileNotFoundError):
+        authorization(base, 1000, standing=True)
+    other_file.write_text(json.dumps(record))
+    with check.assertRaises(ValueError):
+        authorization(base, 1000, standing=True)
+    other_file.write_text(json.dumps({"approval": "c" * 64, "token": "b" * 64}))
+    assert authorization(base, 5000, standing=True) == "Bearer " + "b" * 64
+    other_file.chmod(0o644)
+    with check.assertRaises(ValueError):
+        authorization(base, 5000, standing=True)
+    other_file.unlink()
     refused(999)
     refused(4500)
     refused(4600)

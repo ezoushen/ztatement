@@ -1,4 +1,4 @@
-"""Use the short-lived client grant with the installed, pinned Space transport."""
+"""Use separate timed and standing client grants with the installed, pinned Space transport."""
 
 import json
 import os
@@ -15,12 +15,13 @@ TRANSPORT = "9b2415308c8b22c6c6537d6fe6d29e387d76880bbe59125b9a0c89d09e6a4266"
 RECEIVER = "0000000000000000000000000000000000000000000000000000000000000000"
 
 
-def authorization(directory, now):
+def authorization(directory, now, *, standing=False):
     folder = directory.lstat()
     if folder.st_uid != os.getuid() or folder.st_mode != stat.S_IFDIR | 0o700:
         raise ValueError
     fd = os.open(
-        directory / "acceptance.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        directory / ("standing.json" if standing else "acceptance.json"),
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
     )
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
@@ -32,7 +33,14 @@ def authorization(directory, now):
         ):
             raise ValueError
         grant = json.load(stream)
-    if not (
+    if standing:
+        if not (
+            set(grant) == {"approval", "token"}
+            and re.fullmatch("[a-f0-9]{64}", grant["approval"])
+            and re.fullmatch("[a-f0-9]{64}", grant["token"])
+        ):
+            raise ValueError
+    elif not (
         type(grant["at"]) is int
         and type(grant["until"]) is int
         and grant["at"] <= now < grant["until"] - 100
@@ -44,12 +52,17 @@ def authorization(directory, now):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--standing"]):
+        raise ValueError
+    standing = sys.argv[1:] == ["--standing"]
     base = Path(__file__).resolve().parent
     script = base / REVISION / "t3_transport.py"
     if sha256(script.read_bytes()).hexdigest() != TRANSPORT:
         raise ValueError
     sys.argv = [str(script), str(base / "receiver.pem"), RECEIVER, "8443", "--direct"]
-    os.environ["ZTATEMENT_SPACE_T3_AUTHORIZATION"] = authorization(base, time.time())
+    os.environ["ZTATEMENT_SPACE_T3_AUTHORIZATION"] = authorization(
+        base, time.time(), standing=standing
+    )
     runpy.run_path(str(script), run_name="__main__")
 
 

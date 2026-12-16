@@ -23,6 +23,10 @@ PREVIEW = "093ab24e63c285d963f0a7ce486aa8b07bee1d2683bc596f6f6bf93b9826d6e7"
 RECORD = "d926c0403a7661537480aa460ddb99a399eac0ab03f1725dc23edc91b6b71e6b"
 
 
+# Explicit operator choice only. Keep the site's numeric deadline format.
+UNTIL_REVOKED = 253402300799
+
+
 class NoMember(Exception):
     pass
 
@@ -121,8 +125,8 @@ def job(directory, release, code, env_file, decision):
     ]
 
 
-def run_job(pg, command, receipt, owner, key=None):
-    payload = {"receipt": receipt, "ownerHash": owner}
+def run_job(pg, command, receipt, owner, key=None, *, standing=False):
+    payload = {"receipt": receipt, "ownerHash": owner, "standing": standing}
     order = [MEMBER, PREVIEW]
     if key:
         payload["readerKey"] = key
@@ -181,7 +185,8 @@ def run_job(pg, command, receipt, owner, key=None):
                 )
 
 
-def review(value, receipt, owner):
+def review(value, receipt, owner, *, standing=False):
+    assert type(standing) is bool
     validated(receipt)
     assert digest(value["subject"]) == owner
     assert re.fullmatch("[a-f0-9]{64}", value["envelope"])
@@ -193,7 +198,7 @@ def review(value, receipt, owner):
         "purpose": "group-observation",
         "audience": AUDIENCE,
         "validFrom": receipt["completed"],
-        "expiresAt": receipt["completed"] + 3600,
+        "expiresAt": UNTIL_REVOKED if standing else receipt["completed"] + 3600,
         "envelope": value["envelope"],
     }
     binding = json.dumps(
@@ -306,7 +311,27 @@ def site_paths():
     return pg, release, config.parent / ".env"
 
 
-def retain(grant, key, request):
+def retain(grant, key, request, *, standing=False):
+    if standing:
+        assert grant["expiresAt"] == UNTIL_REVOKED
+        directory = Path("/var/lib/ztatement-site") / "standing"
+        private(directory)
+        # The service account has no access to this bootstrap material.
+        with tempfile.NamedTemporaryFile(dir=directory) as stream:
+            stream.write(
+                json.dumps(
+                    {"grant": grant, "readerKey": key, "request": request}
+                ).encode()
+            )
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(stream.name, directory / "approved")
+        fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return
     # One short-lived handoff. No app credentials and no site key. The reader
     # checks the signed-off window again, independently of the cleanup timer.
     folder = Path("/run/ztatement-site")
@@ -341,11 +366,14 @@ def operate(body):
     receipt = body["receipt"]
     validated(receipt)
     root = Path("/var/lib/ztatement-site")
+    standing = body.get("standing", False)
+    assert type(standing) is bool
+    assert not os.path.lexists(root / "standing" / "approved")
     slot = root / digest(receipt["client"])
     assert not os.path.lexists(slot)
     assert (
         digest(body["program"])
-        == "fbee48899d1d935001b05bb7a88b55daef81321abc8ce29b671064ff20ca5d50"
+        == "7423754db2ec41b662f8a810fc6624fccdc53236ea4ed94119bd7469edc52390"
     )
     handoff = Path("/run/ztatement-site")
     assert not handoff.exists() or not any(handoff.iterdir())
@@ -360,12 +388,12 @@ def operate(body):
             checked(*cmd, "config", "--quiet")
         command = job(directory, release, code, env_file, None)
         try:
-            value = run_job(pg, command, receipt, owner)
+            value = run_job(pg, command, receipt, owner, standing=standing)
         except NoMember:
             if body["mode"] == "probe":
                 return {"probe": "rejected"}
             raise
-        preview = review(value, receipt, owner)
+        preview = review(value, receipt, owner, standing=standing)
         if body["mode"] == "review":
             return preview
         # This branch is only for a separate authenticated site operator.
@@ -376,6 +404,7 @@ def operate(body):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert not handoff.exists() or not any(handoff.iterdir())
+            assert not os.path.lexists(root / "standing" / "approved")
             slot.mkdir(mode=0o700)
             os.chown(slot, 65534, 65534)
             private(slot, 65534)
@@ -388,6 +417,7 @@ def operate(body):
                     receipt,
                     owner,
                     key,
+                    standing=standing,
                 )
                 assert (slot / ("used-" + digest(receipt["client"]))).is_file()
                 assert re.fullmatch("[A-Za-z0-9_-]{80}", grant["wrappedKey"])
@@ -395,7 +425,7 @@ def operate(body):
                     **{k: v for k, v in value.items() if k != "client"},
                     "wrappedKey": grant["wrappedKey"],
                 }
-                retain(grant, key, preview["request"])
+                retain(grant, key, preview["request"], standing=standing)
                 return {**preview, "issued": True}
             finally:
                 (slot / "approved.json").unlink(missing_ok=True)

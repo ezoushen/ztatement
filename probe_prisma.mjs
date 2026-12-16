@@ -457,6 +457,15 @@ try {
       groupId: "g",
       botId: "b",
     });
+    const resumed = tenantSource({
+      ...host,
+      validFrom: Math.floor(Date.now() / 1000) + 60,
+    });
+    const beforeResume = opens;
+    const afterGap = await project(resumed, { ...query, after: 2, through: event.seq });
+    assert.deepEqual(afterGap.events.map((e) => e.type), ["thread.cleared"]);
+    assert.equal(opens, beforeResume);
+    console.log("PASS clear during an authorization gap without opening earlier content");
     const cleared = await project(src, {
       ...query,
       after: 2,

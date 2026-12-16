@@ -155,13 +155,57 @@ class Store:
             )
 
 
+class SpaceIndex:
+    """Only the authenticated listener may add routes, after a committed snapshot."""
+
+    def __init__(self):
+        self.routes = {}
+
+    def received(self, body, now):
+        # One writer on the receiver loop. Publish immutable sets in one swap.
+        routes = {
+            key: value
+            for key, value in self.routes.items()
+            if now - value[0] <= FRESHNESS
+        }
+        routes[body["scope"]] = (
+            body["issued"],
+            body["group"],
+            body["thread"],
+            frozenset(
+                r["body"]["messageId"]
+                for r in body["receipts"]
+                if r["body"]["created"] + TTL > now
+            ),
+        )
+        self.routes = routes
+
+    def find(self, cfg, mid, now):
+        matches = [
+            (key, group, thread)
+            for key, (issued, group, thread, ids) in self.routes.items()
+            if -30 <= now - issued <= FRESHNESS and mid in ids
+        ]
+        require(len(matches) == 1)
+        key, group, thread = matches[0]
+        bound = cfg | {"group": group, "thread": thread, "replica": True}
+        require(scope(bound) == key)
+        return bound | {"db": str(Path(cfg["directory"]) / (key + ".db"))}
+
+
 def verify(cfg, args, now):
     require(set(args) == {"messageId", "replyTo", "textSha256"})
+    if "index" in cfg:
+        require(not {"db", "group", "thread"} & cfg.keys())
+        cfg = cfg["index"].find(cfg, args["messageId"], now)
+        require(not Path(cfg["db"]).is_symlink())
     uri = Path(cfg["db"]).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("BEGIN")
         if cfg.get("replica"):
-            binding, issued = db.execute("SELECT binding,issued FROM replica").fetchone()
+            binding, issued = db.execute(
+                "SELECT binding,issued FROM replica"
+            ).fetchone()
             require(binding == digest([scope(cfg), cfg["public"]]))
             require(-30 <= now - issued <= FRESHNESS)
         row = db.execute(

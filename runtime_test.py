@@ -1,20 +1,25 @@
 """In-process host fixture, distinct SQLite directories and real mutual TLS."""
 
 import asyncio
+import socket
 import ssl
 import sys
 import time
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_hex
 from tempfile import TemporaryDirectory
+from unittest import TestCase
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from central_test import certificate
+from central import build
+from central_test import certificate, client, https
 from delivery import listener
-from observations import TTL, scope, verify
+from integration import invoke
+from observations import TTL, SpaceIndex, scope, verify
 from watcher_runtime import publish, purge_all
 
 
@@ -33,7 +38,7 @@ async def exercise(root):
     src.mkdir()
     dst.mkdir()
     source = common | {"directory": str(src), "activatedAt": now - 30}
-    receiver = common | {"directory": str(dst)}
+    receiver = common | {"directory": str(dst), "index": SpaceIndex()}
     certificate(root)
     cert = root / "server.pem"
     tls = {
@@ -70,7 +75,7 @@ async def exercise(root):
             else [
                 {
                     "type": "thread.message.created"
-                    if seq == 0
+                    if seq in (0, 2)
                     else "thread.cleared"
                     if seq == 3
                     else "skip",
@@ -79,7 +84,7 @@ async def exercise(root):
                     "seq": seq,
                     "createdAt": datetime.fromtimestamp(now, UTC).isoformat(),
                     "payload": {
-                        "messageId": "m",
+                        "messageId": "m" if seq == 0 else q["thread"],
                         "role": "user",
                         "author": {"id": "u"},
                         "blocks": [{"kind": "text", "text": "fixture"}],
@@ -105,18 +110,63 @@ async def exercise(root):
             ack[name] = (2, now - 60)
         await publish(cfg, key, req, ack)
         assert all(item[1] >= now for item in ack.values())
-        groups[0]["cursor"] = 3
-        await publish(cfg, key, req, {})
-
-        def dest(t):
-            bound = receiver | {"thread": t, "group": "g" + t}
-            return bound | {"db": str(dst / (scope(bound) + ".db"))}
-
         q = {
             "messageId": "m",
             "textSha256": sha256(b"fixture").hexdigest(),
             "replyTo": "",
         }
+        # A duplicate across groups has no unambiguous scope.
+        with TestCase().assertRaises(ValueError):
+            verify(receiver, q, now)
+        a = q | {"messageId": "a"}
+        for changed in (
+            {"space": "s2"},
+            {"audience": "other"},
+            {"subject": "v"},
+            {"index": SpaceIndex()},
+        ):
+            with TestCase().assertRaises(ValueError):
+                verify(receiver | changed, a, now)
+        with TestCase().assertRaises(ValueError):
+            verify(receiver, a, now + 180)
+        token = token_hex(32)
+        auth = {"t3": sha256(token.encode()).hexdigest(), "rakazo": token_hex(32)}
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            host = "127.0.0.1:" + str(sock.getsockname()[1])
+            app = build(None, host, auth, None, None, observations=receiver)
+            async with (
+                https(root, app, sock),
+                client(
+                    "https://" + host + "/mcp",
+                    token,
+                    ssl.create_default_context(cafile=str(cert)),
+                ) as c,
+            ):
+                for mid in ("a", "b"):
+                    assert (
+                        await invoke(
+                            c, "verify_observation", **(q | {"messageId": mid})
+                        )
+                    )["observed"]
+                await invoke(c, "verify_observation", True, **q)
+                await invoke(c, "verify_observation", True, **(a | {"replyTo": "b"}))
+        receiver["index"] = SpaceIndex()
+        await publish(cfg, key, req, {})
+        assert verify(receiver, a, now)["observed"]
+        groups[0]["cursor"] = 3
+        await publish(cfg, key, req, {})
+
+        def dest(t):
+            bound = common | {"thread": t, "group": "g" + t}
+            return bound | {"db": str(dst / (scope(bound) + ".db"))}
+
+        assert verify(receiver, q, now)["observed"]
+        with TestCase().assertRaises(ValueError):
+            verify(receiver, a, now)
+        print(
+            "PASS two groups via HTTPS MCP, ambiguous IDs, context, stale, recipient, restart and clear isolation"
+        )
         assert verify(dest("b"), q, now)["observed"]
         try:
             verify(dest("a"), q, now)

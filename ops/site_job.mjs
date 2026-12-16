@@ -15,7 +15,8 @@ const tx = {
   },
 };
 async function main() {
-  const { receipt, ownerHash, readerKey } = await read();
+  const { receipt, ownerHash, readerKey, standing = false } = await read();
+  assert.equal(typeof standing, "boolean");
   assert(!process.env.DATABASE_URL);
   if (readerKey === undefined) {
     assert(!process.env.ENCRYPTION_KEY && !process.env.ENCRYPTION_MASTER_KEYS);
@@ -23,7 +24,9 @@ async function main() {
       tx,
       receipt,
       ownerHash,
-      receipt.completed + 3600,
+      // The existing issuer accepts numeric deadlines. The last second of
+      // year 9999 represents an explicitly revocable standing grant.
+      standing ? 253402300799 : receipt.completed + 3600,
     );
     send({ review });
     return;
