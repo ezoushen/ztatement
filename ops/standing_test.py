@@ -1,12 +1,15 @@
 """No real grant, host accounts, credentials or network access."""
 
+import json
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import site_console as console
 import standing_origin as origin
 from standing_units import INGRESS, ORIGIN, WATCHER, units
 
@@ -74,4 +77,47 @@ for role, leader, dependent in [
     assert ("BindsTo=" + leader) in unit[key if dependent == WATCHER else dependent]
 print(
     "PASS standing scope, expiry, owner, mismatched review, reader ownership and paired service lifecycle"
+)
+
+# The site's supplemental decision must refer to the current group grant.
+
+now = int(time.time())
+receipt = {
+    "client": "client_1234",
+    "start": now - 1,
+    "completed": now,
+    "redirect": "http://127.0.0.1:5678/callback",
+}
+original = grant | {"envelope": "0" * 64, "wrappedKey": "fixture"}
+value = {k: v for k, v in original.items() if k != "wrappedKey"}
+value.update(client=receipt["client"], validFrom=now)
+base = console.review(value, receipt, console.digest("fixture"), standing=True)
+parent = config["approval"]
+preview = console.direct_review(base, parent)
+assert preview["request"] != base["request"]
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "standing").mkdir()
+    assert console.approve_direct(root, value, parent, preview, receipt) == preview | {
+        "issued": True
+    }
+    path = root / "standing" / "direct"
+    record = json.loads(path.read_text())
+    assert origin.direct_start(record, parent, original, now + 2) == record["validFrom"]
+    for change in (
+        {"parent": "e" * 64},
+        {"purpose": "group-observation"},
+        {"request": base["request"]},
+        {"validFrom": now},
+        {"review": value | {"subject": "other"}},
+        {"review": value | {"envelope": "b" * 64}},
+    ):
+        with test.assertRaises(AssertionError):
+            origin.direct_start(record | change, parent, original, now + 2)
+    with test.assertRaises(FileExistsError):
+        console.approve_direct(root, value, parent, preview, receipt)
+    with test.assertRaises(AssertionError):
+        origin.authorize(config, data | {"grant": grant | {"directFrom": 11}}, 12)
+print(
+    "PASS direct scope explicitly linked to standing grant, account, envelope and new approval; replay rejected"
 )

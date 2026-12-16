@@ -43,6 +43,7 @@ export function authority(path, owner, space, reader) {
   const grant = JSON.parse(first.raw);
   assert.deepEqual(Object.keys(grant).sort(), [
     "audience",
+    ...(Object.hasOwn(grant, "directFrom") ? ["directFrom"] : []),
     "envelope",
     "expiresAt",
     "purpose",
@@ -70,6 +71,14 @@ export function authority(path, owner, space, reader) {
       grant.validFrom > 0 &&
       Number.isSafeInteger(grant.expiresAt),
   );
+  if (Object.hasOwn(grant, "directFrom")) {
+    assert(
+      grant.expiresAt === 253402300799 &&
+        Number.isSafeInteger(grant.directFrom) &&
+        grant.directFrom > grant.validFrom &&
+        grant.directFrom <= Math.floor(Date.now() / 1000),
+    );
+  }
   const check = () => {
     assert.deepEqual(read(), first);
     const now = Math.floor(Date.now() / 1000);
@@ -172,6 +181,7 @@ export async function startOrigin({
       space,
       subject,
       validFrom,
+      directFrom: grant.directFrom,
       reader,
       check,
     };

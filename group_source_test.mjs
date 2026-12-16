@@ -55,7 +55,16 @@ const row = {
 let allowed = true;
 const db = {
   $queryRaw: async (sql, ...params) => {
-    assert.deepEqual(params, ["s", "t", -1, 1, new Date(0), "u", 32]);
+    assert.deepEqual(params, [
+      "s",
+      "t",
+      -1,
+      1,
+      new Date(0),
+      new Date(0),
+      "u",
+      32,
+    ]);
     assert.match(sql.join("?"), /authorUserId/);
     return events.map(({ id, seq, type, createdAt, payload }) => ({
       id,
@@ -101,6 +110,68 @@ const source = {
 const result = await project(source, { op: "groups" });
 assert.equal(result[0].cursor, 1);
 const q = { op: "batch", group: "g", thread: "t", after: -1, through: 1 };
+const direct = { ...thread, groupId: null, botId: "example-bot" };
+const member = {
+  ...direct,
+  botId: null,
+  memberUserId: "u",
+  memberBotId: "other",
+};
+function chat(t, directFrom = 1) {
+  return {
+    ...cfg,
+    directFrom,
+    read: (fn) =>
+      fn({
+        ...db,
+        thread: {
+          findMany: async ({ where }) => {
+            if (directFrom) {
+              assert.equal(where.OR[2].memberUserId, "u");
+              assert.equal(where.OR[1].bot.archivedAt, null);
+              assert.equal(where.helperBotId, null);
+              assert.equal(where.externalConversationId, null);
+            }
+            return [t];
+          },
+        },
+        $queryRaw: (sql, ...params) => {
+          assert.equal(params[4].getTime(), directFrom * 1000);
+          assert.equal(params[5].getTime(), directFrom * 1000);
+          params[4] = params[5] = new Date(0);
+          return db.$queryRaw(sql, ...params);
+        },
+      }),
+  };
+}
+const list = { op: "groups" };
+const routes = [];
+for (const t of [direct, member]) {
+  const [route] = await project(chat(t), list);
+  assert.match(route.groupId, /^dm_[0-9a-f]{64}$/);
+  assert.equal(route.directFrom, 1);
+  assert.equal(route.botId, null);
+  routes.push(route.groupId);
+  const req = { ...q, group: route.groupId };
+  assert.equal((await project(chat(t), req)).events[0].payload.messageId, "m");
+  await assert.rejects(project(chat(t, 3), req));
+  await assert.rejects(project(chat(t), q));
+  await assert.rejects(project({ ...chat(t), directFrom: undefined }, list));
+}
+assert.notEqual(routes[0], routes[1]);
+for (const t of [
+  { ...member, memberUserId: "other" },
+  { ...member, botId: "other" },
+  { ...direct, externalConversationId: "external" },
+  { ...direct, helperBotId: "helper" },
+  { ...direct, spaceId: "other" },
+  { ...direct, botId: null },
+])
+  await assert.rejects(project(chat(t), list));
+await assert.rejects(project(chat(member), { ...q, group: routes[0] }));
+console.log(
+  "PASS explicit DM approval, recipient binding, private member, group-only denial and cutoff",
+);
 const out = await project(source, q);
 assert.equal(out.events[0].payload.blocks[0].text, "first");
 assert.equal(out.events[1].type, "thread.cleared");
@@ -276,7 +347,16 @@ host.db.$transaction = (op, opts) =>
         $queryRaw: (parts, ...values) => {
           if (parts[0].includes("current_setting"))
             return tx.$queryRaw(parts, ...values);
-          assert.deepEqual(values, ["s", "t", -1, 0, new Date(0), "u", 32]);
+          assert.deepEqual(values, [
+            "s",
+            "t",
+            -1,
+            0,
+            new Date(0),
+            new Date(0),
+            "u",
+            32,
+          ]);
           return [
             { id: "create", seq: 0, type: events[0].type, messageId: "m" },
           ];

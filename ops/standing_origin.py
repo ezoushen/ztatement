@@ -19,7 +19,15 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root / "ops"))
-from site_console import AUDIENCE, IMAGE, SPACE, UNTIL_REVOKED, checked
+from site_console import (
+    AUDIENCE,
+    IMAGE,
+    SPACE,
+    UNTIL_REVOKED,
+    checked,
+    direct_review,
+    review_digest,
+)
 
 PG = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 APPROVED = Path("/var/lib/ztatement-site/standing/approved")
@@ -45,10 +53,24 @@ def authorize(config, data, now):
     assert grant["audience"] == AUDIENCE == config["store"]["audience"]
     assert grant["subject"] == config["store"]["subject"]
     assert grant["reader"] == "ztatement_reader"
-    assert grant["purpose"] == "group-observation"
+    assert grant["purpose"] == "group-observation" and "directFrom" not in grant
     assert 0 < grant["validFrom"] == config["store"]["activatedAt"] <= now
     assert grant["expiresAt"] == UNTIL_REVOKED
     return grant
+
+
+def direct_start(record, approval, grant, now):
+    value = record["review"]
+    assert record["purpose"] == "direct-bot-observation-v1"
+    assert record["parent"] == approval
+    assert value.keys() == (grant.keys() - {"wrappedKey"}) | {"client"}
+    for field in grant.keys() - {"wrappedKey", "validFrom"}:
+        assert value[field] == grant[field]
+    assert type(record["validFrom"]) is int
+    assert grant["validFrom"] < value["validFrom"] < record["validFrom"] <= now
+    base = {"request": review_digest(value), "expiresAt": value["expiresAt"]}
+    assert direct_review(base, approval)["request"] == record["request"]
+    return record["validFrom"]
 
 
 def container(service, image):
@@ -180,6 +202,11 @@ def reader(pg, marker):
 def serve(config, marker):
     data = load(APPROVED)
     grant = authorize(config, data, int(time.time()))
+    extra = APPROVED.with_name("direct")
+    direct = load(extra) if os.path.lexists(extra) else None
+    if direct is not None:
+        start = direct_start(direct, data["request"], grant, int(time.time()))
+        grant = grant | {"directFrom": start}
     assert all(
         sp.run(
             ["getent", kind, str(number)], check=False, capture_output=True
@@ -248,6 +275,8 @@ def serve(config, marker):
         notify.send(b"READY=1")
     while child.poll() is None:
         assert load(APPROVED) == data
+        if direct is not None:
+            assert load(extra) == direct
         time.sleep(2)
     raise RuntimeError("origin stopped")
 

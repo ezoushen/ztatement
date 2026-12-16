@@ -488,6 +488,40 @@ try {
     ["g"],
   );
   console.log("PASS invalidations use metadata only, archived groups excluded");
+  // Exercise the actual Rakazo bot send path and encrypted PG rows. A
+  // group-only grant must not expose either direct thread.
+  await write(async (tx) => {
+    await tx.thread.create({ data: { ...actor, id: "shared", botId: "c" } });
+    await tx.bot.update({ where: { id: "b" }, data: { conversationMode: "private" } });
+  });
+  const directFrom = Math.floor(Date.now() / 1000) - 1;
+  const extended = tenantSource({ ...host, directFrom });
+  for (const [threadId, botId, memberUserId] of [
+    ["direct", "b", "person"],
+    ["shared", "c", null],
+  ]) {
+    const chat = { kind: "bot", threadId, botId, bot: { thread: { memberUserId } } };
+    const { seq } = await runAsTenant(actor, () =>
+      sendThreadMessage(deps, actor, chat, { text: "private fixture", clientNonce: "api:dm" }),
+    );
+    const sent = await write((tx) =>
+      tx.message.findFirstOrThrow({ where: { threadId, seq } }),
+    );
+    await runAsTenant(actor, async () => {
+      const list = { op: "groups" };
+      const rows = await project(extended, list);
+      const route = rows.find((r) => r.threadId === threadId);
+      assert.match(route.groupId, /^dm_[a-f0-9]{64}$/);
+      const request = { ...query, thread: threadId, group: route.groupId, through: route.cursor };
+      await assert.rejects(project(src, request));
+      const result = await project(extended, request);
+      assert.deepEqual(result.events.map((e) => e.payload.messageId), [sent.id]);
+      assert.equal(result.events[0].payload.blocks[0].text, "private fixture");
+      const later = tenantSource({ ...host, directFrom: directFrom + 300 });
+      assert.deepEqual((await project(later, request)).events, []);
+    });
+  }
+  console.log("PASS pinned Rakazo private member and shared Bot send, encrypted projection, cutoff and original grant denial");
   await admin.query('UPDATE spaces SET "pausedAt"=now()');
   await assert.rejects(runAsTenant(actor, () => project(src, query)));
   console.log(

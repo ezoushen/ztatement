@@ -23,7 +23,7 @@ from observations import TTL, SpaceIndex, scope, verify
 from watcher_runtime import publish, purge_all
 
 
-async def exercise(root):
+async def exercise(root, direct=False):
     now = int(time.time())
     key = Ed25519PrivateKey.generate()
     common = {
@@ -62,6 +62,11 @@ async def exercise(root):
         }
         for t in ("a", "b")
     ]
+
+    if direct:
+        groups[1].update(
+            groupId="dm_" + "d" * 64, threadCreatedAt=now - 120, directFrom=now - 10
+        )
 
     def req(q):
         if q["op"] == "groups":
@@ -158,7 +163,8 @@ async def exercise(root):
         await publish(cfg, key, req, {})
 
         def dest(t):
-            bound = common | {"thread": t, "group": "g" + t}
+            route = next(row["groupId"] for row in groups if row["threadId"] == t)
+            bound = common | {"thread": t, "group": route}
             return bound | {"db": str(dst / (scope(bound) + ".db"))}
 
         assert verify(receiver, q, now)["observed"]
@@ -188,5 +194,10 @@ async def exercise(root):
     )
 
 
-with TemporaryDirectory() as d:
-    asyncio.run(exercise(Path(d)))
+for direct in (False, True):
+    with TemporaryDirectory() as d:
+        asyncio.run(exercise(Path(d), direct))
+        if direct:
+            print(
+                "PASS group and existing Bot DM together, first approved post to HTTPS MCP"
+            )

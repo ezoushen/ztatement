@@ -39,7 +39,7 @@ export async function probeTenant({ sql, openEvent, openMessage }) {
           const guard = parts[0].includes("current_setting");
           assert.deepEqual(
             values,
-            guard ? ["s", "u"] : ["s", "t", -1, 2, new Date(0), "u", 32],
+            guard ? ["s", "u"] : ["s", "t", -1, 2, new Date(0), new Date(0), "u", 32],
           );
           const query = parts.reduce(
             (text, part, i) =>

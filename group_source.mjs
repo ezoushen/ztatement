@@ -1,5 +1,6 @@
 // The host supplies read(fn) inside an authorized, read-only tenant transaction.
 // A caller can select a group and cursor, never a Space or account.
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 
@@ -17,6 +18,7 @@ export function tenantSource({
   space,
   subject,
   validFrom = 0,
+  directFrom,
   reader,
   check,
 }) {
@@ -24,6 +26,7 @@ export function tenantSource({
     space,
     subject,
     validFrom,
+    directFrom,
     read: async (use) => {
       check?.();
       const result = await db.$transaction(
@@ -84,7 +87,39 @@ export function tenantSource({
   };
 }
 
-function group(t, space) {
+// Keep the wire format stable. Bind the private route to the actual recipient
+// without sending bot or member identifiers to the receiver.
+function directRoute(t, subject) {
+  assert(
+    t.groupId === null &&
+      t.externalConversationId === null &&
+      t.helperBotId === null,
+  );
+  const member = t.memberUserId === subject;
+  const bot = member ? t.memberBotId : t.botId;
+  assert(typeof bot === "string" && id.test(bot));
+  assert(
+    member
+      ? t.botId === null
+      : t.memberBotId === null && t.memberUserId === null,
+  );
+  return (
+    "dm_" +
+    createHash("sha256")
+      .update(JSON.stringify([t.spaceId, subject, t.id, member, bot]))
+      .digest("hex")
+  );
+}
+
+function group(t, space, subject, directFrom) {
+  const direct = t.groupId === null;
+  if (direct) {
+    assert(Number.isSafeInteger(directFrom) && directFrom > 0);
+    const groupId = directRoute(t, subject);
+    t = { ...t, groupId, botId: null, memberBotId: null, memberUserId: null };
+  } else {
+    assert(!/^dm_[a-f0-9]{64}$/.test(t.groupId));
+  }
   assert(
     t.spaceId === space &&
       id.test(t.id) &&
@@ -103,6 +138,7 @@ function group(t, space) {
     spaceId: space,
     threadId: t.id,
     groupId: t.groupId,
+    ...(direct ? { directFrom } : {}),
     threadCreatedAt: Math.floor(t.createdAt.getTime() / 1000),
     cursor: t.nextEventSeq - 1,
     memberUserId: null,
@@ -110,7 +146,10 @@ function group(t, space) {
   };
 }
 
-export async function project({ space, subject, read, validFrom = 0 }, q) {
+export async function project(
+  { space, subject, read, validFrom = 0, directFrom },
+  q,
+) {
   assert(
     typeof space === "string" &&
       id.test(space) &&
@@ -133,19 +172,44 @@ export async function project({ space, subject, read, validFrom = 0 }, q) {
         q.through >= q.after,
     );
   }
+  if (directFrom !== undefined)
+    assert(Number.isSafeInteger(directFrom) && directFrom > validFrom);
   return read(async (tx) => {
+    const active = { spaceId: space, archivedAt: null };
+    const groupsOnly = {
+      group: { spaceId: space, archivedAt: null },
+      memberUserId: null,
+      botId: null,
+      memberBotId: null,
+      helperBotId: null,
+      externalConversationId: null,
+      groupId: list ? { not: null } : q.group,
+    };
     const threads = await tx.thread.findMany({
       where: {
         spaceId: space,
-        group: { spaceId: space, archivedAt: null },
-        memberUserId: null,
-        botId: null,
-        memberBotId: null,
-        helperBotId: null,
-        externalConversationId: null,
-        ...(list
-          ? { groupId: { not: null } }
-          : { groupId: q.group, id: q.thread }),
+        ...(list ? {} : { id: q.thread }),
+        ...(directFrom === undefined
+          ? groupsOnly
+          : {
+              externalConversationId: null,
+              helperBotId: null,
+              OR: [
+                groupsOnly,
+                {
+                  groupId: null,
+                  bot: active,
+                  memberUserId: null,
+                  memberBotId: null,
+                },
+                {
+                  groupId: null,
+                  botId: null,
+                  memberBot: active,
+                  memberUserId: subject,
+                },
+              ],
+            }),
       },
       select: {
         id: true,
@@ -161,7 +225,7 @@ export async function project({ space, subject, read, validFrom = 0 }, q) {
       },
       orderBy: { id: "asc" },
     });
-    const groups = threads.map((t) => group(t, space));
+    const groups = threads.map((t) => group(t, space, subject, directFrom));
     if (list) return groups;
     assert(
       groups.length === 1 &&
@@ -172,14 +236,16 @@ export async function project({ space, subject, read, validFrom = 0 }, q) {
     // Honor clears and invalidations across an authorization gap without
     // decrypting any creation from that gap. Filter by the linked
     // account row first, leaving deleted rows eligible only for invalidation.
+    const since = groups[0].directFrom ?? validFrom;
     const page = await tx.$queryRaw`
       SELECT e.id, e.seq, e.type, e."createdAt", e.payload->>'messageId' AS "messageId"
       FROM events e
       WHERE e."spaceId" = ${space} AND e."threadId" = ${q.thread}
         AND e.seq > ${q.after} AND e.seq <= ${q.through}
+        AND e."createdAt" >= ${new Date((groups[0].directFrom ?? 0) * 1000)}
         AND (e.type IN ('thread.cleared','thread.message.deleted','thread.message.updated')
           OR (e.type = 'thread.message.created'
-          AND e."createdAt" >= ${new Date(validFrom * 1000)} AND EXISTS (
+          AND e."createdAt" >= ${new Date(since * 1000)} AND EXISTS (
             SELECT 1 FROM messages m
             WHERE m."threadId" = e."threadId" AND m.id = e.payload->>'messageId'
               AND m."authorUserId" = ${subject} AND m.role = 'user' AND m."botId" IS NULL
@@ -222,7 +288,8 @@ export async function project({ space, subject, read, validFrom = 0 }, q) {
       }
       const row = opened[index++];
       assert(
-        row.id === e.id &&
+        row.createdAt.getTime() >= since * 1000 &&
+          row.id === e.id &&
           row.seq === e.seq &&
           row.type === created &&
           row.payload.messageId === e.messageId,

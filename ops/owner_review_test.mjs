@@ -16,13 +16,14 @@ const dummy = async (url) =>
         : { jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "test" } } },
   );
 
-for (const mode of ["cancel", "denied", "granted", "stale", "standing", "substituted"]) {
+for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct", "mismatch", "substituted"]) {
   let count = 0;
-  const standing = mode === "standing" || mode === "substituted";
+  const direct = ["direct", "mismatch"].includes(mode);
+  const standing = direct || mode === "standing" || mode === "substituted";
   const server = await ceremony(
     async (receipt) => {
       if (mode === "stale") receipt.completed -= 305;
-      return { request: "7".repeat(64), expiresAt: mode === "standing" ? 253402300799 : receipt.completed + 3600 };
+      return { request: "7".repeat(64), direct: mode === "direct", expiresAt: mode === "standing" || direct ? 253402300799 : receipt.completed + 3600 };
     },
     dummy,
     undefined,
@@ -33,6 +34,7 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "substit
       if (mode === "denied") throw Error();
     },
     standing,
+    direct,
   );
   try {
     const local = new URL(server.url).origin;
@@ -48,7 +50,7 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "substit
       iss: site,
     });
     const ack = await fetch(cb, { redirect: "manual" });
-    if (mode === "substituted") {
+    if (mode === "substituted" || mode === "mismatch") {
       assert.notEqual(ack.status, 303);
       assert.equal(count, 0);
       continue;
@@ -65,7 +67,9 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "substit
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /777777777777/);
-    assert.equal(html.includes("核准常駐讀取與全群組查驗"), standing);
+    assert.equal(html.includes("核准常駐讀取與全群組查驗"), standing && !direct);
+    assert.equal(html.includes("核准新增 Bot 私訊存證"), direct);
+    if (direct) assert(!html.includes("排除私訊") && html.includes("不補簽歷史訊息"));
     assert.equal(html.includes("核准本次一小時讀取"), !standing);
     assert.equal((await post(review, "http://example.invalid")).status, 403);
     assert.equal(count, 0);

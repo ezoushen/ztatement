@@ -38,7 +38,13 @@ def sync_group(cfg, key, row, fetch, now):
         and 0 < activated <= now
         and 0 < created <= now
     )
-    start = -1 if created > activated else head
+    # The origin filters private creations before decryption. Start from the
+    # grant boundary even if the first post arrived before our first poll.
+    direct = re.fullmatch(r"dm_[a-f0-9]{64}", bound["group"]) is not None
+    require(direct == ("directFrom" in row))
+    if direct:
+        require(type(row["directFrom"]) is int and activated < row["directFrom"] <= now)
+    start = -1 if direct or created > activated else head
     store = Store(bound | {"startCursor": start}, key)
     with closing(store.db):
         store.purge(now)
@@ -48,5 +54,10 @@ def sync_group(cfg, key, row, fetch, now):
             if created > activated and event["type"] != "skip":
                 stamp = datetime.fromisoformat(event["createdAt"])
                 require(stamp.tzinfo is not None and stamp.timestamp() >= created)
+            if direct and event["type"] == "thread.message.created":
+                stamp = datetime.fromisoformat(event["createdAt"])
+                require(
+                    stamp.tzinfo is not None and stamp.timestamp() >= row["directFrom"]
+                )
             store.ingest(event, now)
         return store.cursor

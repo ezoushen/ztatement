@@ -201,10 +201,14 @@ def review(value, receipt, owner, *, standing=False):
         "expiresAt": UNTIL_REVOKED if standing else receipt["completed"] + 3600,
         "envelope": value["envelope"],
     }
+    return {"request": review_digest(value), "expiresAt": value["expiresAt"]}
+
+
+def review_digest(value):
     binding = json.dumps(
         [SITE, MANIFEST, IMAGE, value], sort_keys=True, separators=(",", ":")
     )
-    return {"request": digest(binding), "expiresAt": value["expiresAt"]}
+    return digest(binding)
 
 
 def publish(directory, value):
@@ -240,7 +244,7 @@ def private(path, uid=0):
     assert path.is_dir() and st.st_uid == uid and st.st_mode & 0o777 == 0o700
 
 
-def site_paths():
+def site_paths(*, direct=False):
     assert os.geteuid() == 0 and os.uname().nodename.split(".")[0] == "source-example"
     assert not os.getenv("DOCKER_HOST") and not os.getenv("DOCKER_CONTEXT")
     assert checked(
@@ -260,16 +264,16 @@ def site_paths():
         check=True,
         capture_output=True,
     )
-    assert (
-        checked("systemctl", "show", "ztatement-space", "-p", "ActiveState", "--value")
-        == "inactive"
+    state = checked(
+        "systemctl", "show", "ztatement-space", "-p", "ActiveState", "--value"
     )
+    assert state == ("active" if direct else "inactive")
     for path in (
         "/etc/ztatement-space/binding.json",
         "/run/ztatement/space-provider.sock",
         "/run/rakazo-ztatement/grant.json",
     ):
-        assert not os.path.lexists(path)
+        assert os.path.lexists(path) == direct
     project = ["--filter", "label=com.docker.compose.project=rakazo"]
     (api,) = checked(
         "docker",
@@ -354,13 +358,44 @@ def retain(grant, key, request, *, standing=False):
         json.dump({"grant": grant, "readerKey": key}, out)
 
 
+def direct_review(base, parent):
+    assert re.fullmatch("[a-f0-9]{64}", parent)
+    assert base["expiresAt"] == UNTIL_REVOKED
+    # Link a separate scope to this exact standing approval and key version.
+    # The scope extension never issues, imports or exports a key.
+    binding = ["direct-bot-observation-v1", parent, base["request"]]
+    request = digest(json.dumps(binding, separators=(",", ":")))
+    return {"request": request, "expiresAt": UNTIL_REVOKED, "direct": True}
+
+
+def approve_direct(directory, value, parent, preview, receipt):
+    validated(receipt)
+    slot = directory / digest(receipt["client"])
+    slot.mkdir(mode=0o700)
+    record = {
+        "purpose": "direct-bot-observation-v1",
+        "parent": parent,
+        "request": preview["request"],
+        "review": value,
+        "validFrom": int(time.time()) + 1,
+    }
+    with tempfile.NamedTemporaryFile(dir=slot) as stream:
+        stream.write(json.dumps(record).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.link(stream.name, directory / "standing" / "direct")
+    return {**preview, "issued": True}
+
+
 def operate(body):
     if not __debug__:
         raise RuntimeError("checks required")
     os.umask(0o077)
     for k in ("ENCRYPTION_KEY", "ENCRYPTION_MASTER_KEYS", "MASTER_KEY_PROVIDER"):
         assert k not in os.environ
-    pg, release, env_file = site_paths()
+    direct = body.get("direct", False)
+    assert type(direct) is bool
+    pg, release, env_file = site_paths(direct=direct)
     owner = body["owner"]
     assert re.fullmatch("[a-f0-9]{64}", owner)
     receipt = body["receipt"]
@@ -368,7 +403,13 @@ def operate(body):
     root = Path("/var/lib/ztatement-site")
     standing = body.get("standing", False)
     assert type(standing) is bool
-    assert not os.path.lexists(root / "standing" / "approved")
+    assert os.path.lexists(root / "standing" / "approved") == direct
+    if direct:
+        assert standing and not os.path.lexists(root / "standing" / "direct")
+        private(root / "standing")
+        tag = Path("/run/rakazo-ztatement/approval")
+        parent = tag.read_text().removeprefix("ztatement-standing-")
+        assert tag.read_text() == "ztatement-standing-" + parent
     slot = root / digest(receipt["client"])
     assert not os.path.lexists(slot)
     assert (
@@ -382,7 +423,7 @@ def operate(body):
         code = directory / "job.mjs"
         code.write_text(body["program"])
         code.chmod(0o444)
-        if body["mode"] == "probe":
+        if body["mode"] == "probe" and not direct:
             # Only validate Compose interpolation. No issuer is started.
             cmd = job(directory, release, code, env_file, directory)
             checked(*cmd, "config", "--quiet")
@@ -394,10 +435,15 @@ def operate(body):
                 return {"probe": "rejected"}
             raise
         preview = review(value, receipt, owner, standing=standing)
+        if direct:
+            preview = direct_review(preview, parent)
         if body["mode"] == "review":
             return preview
         # This branch is only for a separate authenticated site operator.
         assert body["mode"] == "operator" and body["accepted"] == preview
+        if direct:
+            assert tag.read_text() == "ztatement-standing-" + parent
+            return approve_direct(root, value, parent, preview, receipt)
         validated(receipt)
         private(root)
         lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
