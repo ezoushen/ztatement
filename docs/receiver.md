@@ -15,7 +15,7 @@ Multiple sources are opt-in. Adding a source changes the client contract. Check 
 
 For a direct connection, use the registry below even with one source. Set the MCP client URL to `https://receiver.example.invalid:8443/mcp` and supply its individual `Authorization: Bearer <token>` header through the client’s protected secret store. Use a fresh, independent 32-byte random value encoded as 64 lowercase hexadecimal characters per client. Store only its ASCII SHA-256 digest on the receiver.
 
-The receiver requires TLS 1.3, the configured DNS name in SNI and the matching HTTP authority. It serves no IP-based MCP route in this mode. The signed delivery channel still uses its own mutual TLS credentials.
+The receiver requires TLS 1.3 by default, the configured DNS name in SNI and the matching HTTP authority. If a native HTTPS client needs TLS 1.2, set `"allowTls12": true` in `mcp` to also permit TLS 1.2 with ECDHE and AES-GCM on the shared MCP port. This setting applies to all clients of that hostname. Omit it or set it to `false` to restore TLS 1.3 only. It serves no IP-based MCP route in this mode. The signed delivery channel still uses its own mutual TLS credentials.
 
 ## Example binding
 

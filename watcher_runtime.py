@@ -179,10 +179,12 @@ def receiver_app(cfg):
     tls = cfg["tls"]
     if "hostname" in endpoint:
         require("sources" in store and isinstance(endpoint["hostname"], str))
+        require(type(endpoint.get("allowTls12", False)) is bool)
         require(
             set(endpoint)
             <= {
                 "hostname",
+                "allowTls12",
                 "port",
                 "allGroups",
                 "auth",
@@ -194,7 +196,7 @@ def receiver_app(cfg):
             }
         )
     else:
-        require(not {"toolAccess", "expiresAt"} & endpoint.keys())
+        require(not {"toolAccess", "expiresAt", "allowTls12"} & endpoint.keys())
     if "sources" in store:
         require(type(endpoint["port"]) is int and 0 < endpoint["port"] <= 65535)
         require(
@@ -277,7 +279,11 @@ async def receiver(cfg):
     )
     if named:
         server.config.load()
-        server.config.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
+        if endpoint.get("allowTls12"):
+            server.config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
+            server.config.ssl.set_ciphers("ECDHE+AESGCM")
+        else:
+            server.config.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
 
         def require_hostname(connection, name, context):
             if name != endpoint["hostname"]:

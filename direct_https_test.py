@@ -63,6 +63,10 @@ async def exercise(root):
     certificate(web, dns=HOST)
     tls.update(serverCert=str(web / "server.pem"), serverKey=str(web / "server.key"))
     trust = ssl.create_default_context(cafile=tls["serverCert"])
+    trust.minimum_version = ssl.TLSVersion.TLSv1_3
+    tls12 = ssl.create_default_context(cafile=tls["serverCert"])
+    tls12.maximum_version = ssl.TLSVersion.TLSv1_2
+    tls12.set_ciphers("ECDHE-ECDSA-AES128-GCM-SHA256")
     tokens = {
         r: token_hex(32)
         for r in ("editor", "assistant", "analyst", "idle", "expired", "other")
@@ -92,6 +96,8 @@ async def exercise(root):
             )
     for bad in (
         {"hostname": None},
+        {"allowTls12": "true"},
+        {"allowTls12": 1},
         {"hostname": "127.0.0.1"},
         {"botDigest": "a" * 64},
         {"toolAccess": {}},
@@ -117,6 +123,10 @@ async def exercise(root):
 
     alpha, beta = signed("alpha"), signed("beta")
     async with running(root, cfg):
+        with check.assertRaises((ssl.SSLError, ConnectionError)):
+            await asyncio.open_connection(
+                "127.0.0.1", port, ssl=tls12, server_hostname=HOST
+            )
         # Fail during the server handshake, before client-side name checks.
         for name in ("127.0.0.1", "other.example.invalid"):
             with check.assertRaises((ssl.SSLError, ConnectionError)) as error:
@@ -178,8 +188,16 @@ async def exercise(root):
     for name in ("auth", "peers", "toolAccess", "sourceAccess"):
         del endpoint[name]["editor"]
     endpoint["singleSourceRoles"].remove("editor")
+    endpoint["allowTls12"] = True
     async with running(root, cfg):
         await refused(tokens["editor"])
+        cbc = ssl.create_default_context(cafile=tls["serverCert"])
+        cbc.maximum_version = ssl.TLSVersion.TLSv1_2
+        cbc.set_ciphers("ECDHE-ECDSA-AES128-SHA256")
+        with check.assertRaises((ssl.SSLError, ConnectionError)):
+            await asyncio.open_connection(
+                "127.0.0.1", port, ssl=cbc, server_hostname=HOST
+            )
         for name, data in (("alpha", alpha), ("beta", beta)):
             with check.assertRaises(ValueError):
                 await push(name, data)
@@ -187,6 +205,12 @@ async def exercise(root):
             await invoke(assistant, TOOL, deny=True, **query)
             await push("beta", signed("beta", issued=beta["body"]["issued"] + 1))
             await invoke(assistant, TOOL, **query)
+        async with client(url, tokens["assistant"], tls12) as compatible:
+            await invoke(compatible, TOOL, **query)
+            await invoke(compatible, TOOL, deny=True, **(query | {"replyTo": "other"}))
+    print(
+        "PASS default TLS 1.3 and opt-in TLS 1.2 with verified hostname and scoped calls"
+    )
     print(
         "PASS domain HTTPS MCP, independent clients, peer, expiry, tool and source scopes, tamper, replay, restart and revocation"
     )
