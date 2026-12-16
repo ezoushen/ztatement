@@ -4,7 +4,7 @@
 
 ## What is ztatement?
 
-ztatement lets an AI assistant or another Model Context Protocol (MCP) client verify that a trusted source observed a specific message from an approved account. The client can check the exact text and the ID of the message it replies to without sending the text to the receiver.
+ztatement is a standalone Model Context Protocol (MCP) service for verifying message origin and reply context. A trusted source signs a record of what an approved account sent. Any authorized MCP client can check the message ID, the exact text and the parent message ID against that record. The client sends a SHA-256 hash of the text, keeping the message itself off the verification server.
 
 ## What problem does it solve?
 

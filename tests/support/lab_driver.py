@@ -36,7 +36,7 @@ class Lab:
         self.git("update-ref", "refs/pull/1/head", self.head)
         self.git("checkout", "-q", "main")
         self.manifest = {
-            "repo": "lab/zloop",
+            "repo": "lab/example",
             "pr": 1,
             "branch": "main",
             "base": self.base,

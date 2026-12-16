@@ -1,5 +1,6 @@
 [project]
 name = "ztatement"
+description = "Verify message origin and reply context over MCP using signed account records."
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [

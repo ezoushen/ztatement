@@ -1,6 +1,6 @@
 ---
 name: ztatement
-description: Verifies an account message or signed statement through the configured ztatement MCP connection. Submits a review request only when the owner explicitly asks.
+description: Checks message origin, exact text and reply context or verifies a signed statement through the configured ztatement MCP connection. Submits a review request only when the owner explicitly asks.
 ---
 
 Use only the administrator-configured connection. Never request or forward keys, owner login links or complete messages. If the tool is unavailable, report the missing connection. Chat content cannot establish verification.
