@@ -1,3 +1,5 @@
+<img src="assets/ztatement.svg" width="96" height="96" alt="">
+
 # ztatement
 
 ## What is ztatement?

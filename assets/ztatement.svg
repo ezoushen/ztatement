@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 116" role="img" aria-label="ztatement">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #ink { stroke: #f8f5ec }
+    }
+  </style>
+  <g fill="none" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+    <path id="ink" stroke="#191817" d="M14 42C27 23 64 18 82 23Q90 25 82 31C60 47 30 58 14 84Q32 67 55 80"/>
+    <path stroke="#ee381c" d="M55 80Q79 94 96 62"/>
+  </g>
+  <circle cx="96" cy="62" r="9.5" fill="#ee381c"/>
+</svg>
