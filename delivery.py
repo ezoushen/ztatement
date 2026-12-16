@@ -156,7 +156,11 @@ async def send(config, envelope):
     require(len(data) <= MAX_BYTES)
     async with asyncio.timeout(20):
         reader, writer = await asyncio.open_connection(
-            config["host"], config["port"], ssl=tls(config, False), limit=256
+            config.get("edge", config["host"]),
+            config["port"],
+            ssl=tls(config, False),
+            server_hostname=config["host"],
+            limit=256,
         )
         try:
             peer(writer, config)
@@ -167,14 +171,18 @@ async def send(config, envelope):
             writer.close()
 
 
-async def listener(cfg, config):
+async def listener(cfg, config, *, intake=None):
     lock = asyncio.Lock()
 
     async def receive(reader, writer):
         try:
             async with asyncio.timeout(20):
                 peer(writer, config)
-                if "source" in config:
+                if intake is not None:
+                    from ops.edge_runtime import from_node
+
+                    from_node(writer.get_extra_info("socket"))
+                elif "source" in config:
                     require(writer.get_extra_info("peername")[0] == config["source"])
                 data = await reader.readuntil(b"\n")
                 envelope = json.loads(data)
@@ -187,6 +195,14 @@ async def listener(cfg, config):
         finally:
             writer.close()
 
+    if intake is not None:
+        return await asyncio.start_unix_server(
+            receive,
+            sock=intake,
+            ssl=tls(config, True),
+            ssl_handshake_timeout=4,
+            limit=MAX_BYTES,
+        )
     return await asyncio.start_server(
         receive,
         config["bind"],

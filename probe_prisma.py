@@ -15,8 +15,8 @@ repo = Path(sys.argv[1]).resolve()
 here = Path(__file__).resolve().parent
 pin = "4288e398707f98bfbcfbc80370cf66c2c575569a"
 assert sys.flags.optimize == 0
-assert sys.argv[2:] in ([], ["--rehearsal"])
-pair = json.load(sys.stdin) if sys.argv[2:] else None
+assert sys.argv[2:] in ([], ["--rehearsal"], ["--account"])
+pair = json.load(sys.stdin) if sys.argv[2:] == ["--rehearsal"] else None
 if pair is not None:
     assert set(pair) == {"plan", "reply"}
     assert json.loads(pair["plan"])["target"]["environment"] == "isolated"
@@ -107,15 +107,16 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
             check=True,
             timeout=60,
         )
+        if sys.argv[2:] == ["--account"]:
+            args = [here / "ops/account_check.mjs", repo, addr]
+            payload = pw.encode()
+            env["NODE_ENV"] = "test"
+        else:
+            args = [here / "probe_prisma.mjs", db, addr, sys.executable]
+            payload = json.dumps({"password": pw, "pair": pair}).encode()
         subprocess.run(
-            [
-                repo / "node_modules/.bin/tsx",
-                here / "probe_prisma.mjs",
-                db,
-                addr,
-                sys.executable,
-            ],
-            input=json.dumps({"password": pw, "pair": pair}).encode(),
+            [repo / "node_modules/.bin/tsx", *args],
+            input=payload,
             env=env,
             cwd=db,
             check=True,

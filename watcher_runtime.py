@@ -144,6 +144,10 @@ async def receiver(cfg):
     app = build(
         None, host, endpoint["auth"], None, None, observations=bound, peers=peers
     )
+    if "edge" in tls:
+        from ops.edge_runtime import run
+
+        return await run(app, store, tls, peers, os.environ["RUNTIME_DIRECTORY"])
     server = uvicorn.Server(
         uvicorn.Config(
             app,

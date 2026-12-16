@@ -1,0 +1,40 @@
+[Unit]
+Description=ztatement private service node (%i)
+After=network-online.target receiver-guard.service
+Requisite=receiver-guard.service
+ConditionPathExists=/etc/ztatement-edge/node.json
+
+[Service]
+Type=exec
+RootDirectory=/opt/ztatement/edge-v1/@REVISION@
+MountAPIVFS=no
+ExecStart=/edge %i
+StateDirectory=ztatement-edge
+StateDirectoryMode=0700
+RuntimeDirectory=ztatement-edge
+RuntimeDirectoryMode=0700
+BindReadOnlyPaths=/etc/ztatement-edge/node.json /etc/resolv.conf /etc/ssl/certs/ca-certificates.crt -/run/ztatement-receiver
+UMask=0077
+# The example requires a restricted service account. No Linux capabilities,
+# host home directories, signer paths, control sockets or private keys.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+LimitCORE=0
+MemoryMax=128M
+TasksMax=48
+TimeoutStopSec=12

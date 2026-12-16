@@ -6,7 +6,7 @@ import json
 import os
 import stat
 import sys
-from ipaddress import ip_network
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
@@ -17,6 +17,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from statements import require
 from watcher_runtime import serve
+
+NODE = Path("/etc/ztatement-edge/node.json")
 
 
 def inputs(role):
@@ -73,12 +75,24 @@ def check_network(role, cfg, files):
     else:
         require(tls["host"] == str(remote))
     if local.is_loopback and remote.is_loopback:
+        require("edge" not in tls)
         return
     network = ip_network("100.64.0.0/10")
     require(local != remote and local in network and remote in network)
+    require("edge" in tls)
+    node = ip_address(tls["edge"])
+    require(node in network and node not in (local, remote))
     require(tls["port"] == 8445)
     if role == "receiver":
-        require(mcp["port"] == 8443 and mcp["peers"]["t3"] != str(local))
+        require(mcp["port"] == 8443)
+        t3 = ip_address(mcp["peers"]["t3"])
+        require(t3 in network and t3 not in (local, remote, node))
+        route = json.loads(NODE.read_bytes())["Bind"]
+        require(
+            route["Self"]["IP"] == tls["edge"]
+            and route["Rakazo"]["IP"] == str(remote)
+            and route["T3"]["IP"] == mcp["peers"]["t3"]
+        )
     else:
         require(cfg["feed"]["socket"] == "/run/ztatement/space-provider.sock")
         require(type(cfg["feed"]["uid"]) is int and cfg["feed"]["uid"] > 0)

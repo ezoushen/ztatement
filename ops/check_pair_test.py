@@ -1,11 +1,13 @@
 """Negative and positive controls for independent public identity checks."""
 
+import json
 import ssl
 import sys
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_pair import check_pair
@@ -14,14 +16,15 @@ from provision import prepare
 
 
 def network(source, receiver):
+    edge = "100.64.0.4"
     tx = {
         "feed": {"socket": "/run/ztatement/space-provider.sock", "uid": 800},
-        "tls": {"host": receiver[2], "peer": receiver[1], "port": 8445},
+        "tls": {"host": receiver[2], "peer": receiver[1], "port": 8445, "edge": edge},
     }
     peers = {"rakazo": source[2], "t3": "100.64.0.3"}
     rx = {
         "mcp": {"port": 8443, "peers": peers},
-        "tls": {"bind": receiver[2], "peer": source[1], "port": 8445},
+        "tls": {"bind": receiver[2], "peer": source[1], "port": 8445, "edge": edge},
     }
     files = {
         "receiver": {"local.pem": receiver[0], "peer.pem": source[0]},
@@ -29,7 +32,13 @@ def network(source, receiver):
     }
     check_network("source", tx, files["source"])
     check_network("receiver", rx, files["receiver"])
-    for role, cfg, field, patch in (
+    for role, cfg, field, updates in (
+        ("source", tx, "tls", {"edge": "127.0.0.1"}),
+        ("source", tx, "tls", {"edge": source[2]}),
+        ("source", tx, "tls", {"edge": receiver[2]}),
+        ("receiver", rx, "tls", {"edge": "100.64.0.5"}),
+        ("receiver", rx, "mcp", {"peers": peers | {"t3": edge}}),
+        ("receiver", rx, "mcp", {"peers": peers | {"t3": "100.64.0.5"}}),
         ("source", tx, "feed", {"uid": 0}),
         ("source", tx, "feed", {"socket": "/tmp/other.sock"}),
         ("source", tx, "tls", {"host": peers["t3"]}),
@@ -41,7 +50,7 @@ def network(source, receiver):
         ("receiver", rx, "mcp", {"peers": peers | {"t3": receiver[2]}}),
     ):
         try:
-            check_network(role, cfg | {field: cfg[field] | patch}, files[role])
+            check_network(role, cfg | {field: cfg[field] | updates}, files[role])
         except ValueError:
             continue
         raise AssertionError("accepted misbound address, port, source or certificate")
@@ -58,7 +67,20 @@ def test(root):
 
     source = identity("source", "100.64.0.1", root / "a")
     receiver = identity("receiver", "100.64.0.2", root / "b")
-    network(source, receiver)
+    node = root / "node.json"
+    node.write_text(
+        json.dumps(
+            {
+                "Bind": {
+                    "Self": {"IP": "100.64.0.4"},
+                    "Rakazo": {"IP": source[2]},
+                    "T3": {"IP": "100.64.0.3"},
+                }
+            }
+        )
+    )
+    with patch("launch.NODE", node):
+        network(source, receiver)
     other = identity("receiver", source[2], root / "c")
     public = (root / "a/observer.pub").read_bytes()
     pin = sha256(public).hexdigest()

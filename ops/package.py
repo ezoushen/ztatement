@@ -21,9 +21,12 @@ specific = {
         "group_source.mjs",
         "reference_check.mjs",
         "ops/origin.mjs",
+        "ops/account_match.sql",
+        "ops/site_issue.mjs",
         "ops/source312.txt",
     ],
     "receiver": [
+        "ops/edge_runtime.py",
         "central.py",
         "t3_verify.py",
         "project_verify.py",
@@ -45,7 +48,7 @@ def bundle(role, revision, vendor):
     directive = (
         "OpenFile=/etc/ztatement-space/observer.key:observer.key:read-only"
         if role == "source"
-        else ""
+        else "RuntimeDirectory=ztatement-receiver\nRuntimeDirectoryMode=0711"
     )
     unit = (
         files.pop("ops/ztatement-space.service")

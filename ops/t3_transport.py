@@ -39,13 +39,29 @@ def endpoint(path, fingerprint, port):
     return f"https://{addr}:{port}/mcp", tls
 
 
-async def link(url, tls, authorization):
+async def link(url, tls, authorization, edge=None):
     if not re.fullmatch("Bearer [0-9a-f]{64}", authorization):
         raise ValueError
+    original = httpx.URL(url)
+    if edge is not None:
+        node = ipaddress.ip_address(edge)
+        if (
+            node not in ipaddress.ip_network("100.64.0.0/10")
+            or original.host == edge
+            or original.port != 8443
+            or ipaddress.ip_address(original.host)
+            not in ipaddress.ip_network("100.64.0.0/10")
+        ):
+            raise ValueError
 
     async def limit(request):
         if str(request.url) != url:
             raise ValueError
+        if edge is not None:
+            # Only the dial address changes. Verify the original pinned SAN
+            # and retain the Host checked by the local HTTPS application.
+            request.url = original.copy_with(host=edge)
+            request.extensions["sni_hostname"] = original.host
 
     async with (
         httpx.AsyncClient(
@@ -89,8 +105,11 @@ async def link(url, tls, authorization):
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     try:
-        path, pin, port = sys.argv[1:]
+        path, pin, port, *edge = sys.argv[1:]
         auth = os.environ.pop("ZTATEMENT_SPACE_T3_AUTHORIZATION")
-        asyncio.run(link(*endpoint(path, pin, int(port)), auth))
+        url, tls = endpoint(path, pin, int(port))
+        if len(edge) != int(httpx.URL(url).host != "127.0.0.1"):
+            raise ValueError
+        asyncio.run(link(url, tls, auth, *edge))
     except Exception:  # noqa: BLE001 - redact peer and credential errors
         sys.exit("Connection refused")

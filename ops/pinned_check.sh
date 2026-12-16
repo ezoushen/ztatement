@@ -29,7 +29,8 @@ git archive "$pin" package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs
     env -i PATH="$PATH" HOME="$work/home" CI=1 pnpm install --offline \
         --cache-dir="$HOME/Library/Caches/pnpm" --store-dir="$HOME/Library/pnpm/store" \
         --ignore-scripts --frozen-lockfile --filter=. --filter="@rakazo/api..." \
-        --filter="@rakazo/adapters..." --cpu=current --os=current --reporter=append-only
+        --filter="@rakazo/adapters..." --filter="@rakazo/testkit..." \
+        --cpu=current --os=current --reporter=append-only
     cd packages/db
     env -i PATH="$PATH" HOME="$work/home" PRISMA_HIDE_UPDATE_MESSAGE=1 CHECKPOINT_DISABLE=1 \
         ./node_modules/.bin/prisma generate --schema prisma/schema.prisma
@@ -44,6 +45,7 @@ node provider_test.mjs
 "$R/node_modules/.bin/tsx" probe_sidecar.mjs "$R"
 .venv/bin/python -IB probe_stream.py "$R"
 .venv/bin/python -IB probe_prisma.py "$R"
+.venv/bin/python -IB probe_prisma.py "$R" --account
 "$R/node_modules/.bin/tsx" plugin_test.mjs "$R/packages/adapters/src/integrations/plugin-connectors.ts"
 RAKAZO_ADAPTER_PACKAGE="$R/packages/adapters/package.json" .venv/bin/python -IB central_test.py
 .venv/bin/python -IB rehearsal.py --prisma "$R"
