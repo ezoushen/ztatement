@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ztatement · Account observation architecture</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,CanvasText);--sub:color-mix(in srgb,var(--ink) 79%,transparent);--line:var(--border,light-dark(#cdd7de,#415061));--a:light-dark(#007467,#62dfc8);--b:light-dark(#4647b6,#b1afff);--c:light-dark(#995213,#ffc084)}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.42 var(--font-sans,system-ui);color:var(--ink)}
+main{max-width:860px;margin:auto}
+nav,header,.flow,.lane{display:flex;align-items:center;gap:8px}
+nav{flex-wrap:wrap;margin-bottom:14px}
+nav strong{margin-right:auto;letter-spacing:-.4px;font-size:17px}
+button{cursor:pointer;color:var(--sub);background:none;border:0;border-bottom:2px solid transparent;font:inherit;padding:5px 3px}
+button[aria-pressed=true]{border-color:currentColor;color:var(--ink);font-weight:650}
+section{border:1px solid color-mix(in srgb,var(--tone) 38%,var(--line));border-radius:var(--radius,14px);background:color-mix(in srgb,var(--tone) 5%,transparent);padding:16px}
+header{justify-content:space-between;color:var(--tone);font-weight:700;margin-bottom:12px}
+header span,small{font-size:12px;font-weight:500;color:var(--sub)}
+article{min-width:0;flex:1}
+h2,p{margin:0}
+h2{font-size:15px;letter-spacing:-.25px;line-height:1.25;margin-bottom:4px}
+p{color:var(--sub);font-size:13px}
+i{font-style:normal;font-weight:600;color:var(--tone);font-size:22px}
+.lane{justify-content:center;color:var(--tone);font-size:13px;font-weight:600;min-height:52px}
+.lane i{font-size:25px}
+.grant{--tone:var(--c)}
+.source{--tone:var(--a)}
+.check{--tone:var(--b)}
+.grant b{color:var(--tone)}
+.grant p{display:inline}
+.clients .flow{align-items:stretch}
+.clients article+article{border-left:1px solid var(--line);padding-left:13px}
+footer{margin-top:15px;display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:12px}
+footer b{display:block;margin-bottom:2px}
+aside{border-left:3px solid var(--tone);padding-left:12px;margin-top:15px;font-size:13px}
+main[data-focus=source] .source,main[data-focus=check] .check,main[data-focus=grant] .grant{outline:2px solid var(--tone);outline-offset:2px}
+main[data-focus] .lane{outline:none}
+@media(max-width:570px){
+nav strong{width:100%}
+.flow{flex-direction:column;align-items:stretch;gap:4px}
+.flow i{transform:rotate(90deg);align-self:center;line-height:1}
+.clients article+article{border:none;border-top:1px solid var(--line);padding:9px 0 0;margin-top:5px}
+footer{grid-template-columns:1fr 1fr}
+footer div:last-child{grid-column:1/-1}
+.lane{font-size:12px}
+header{flex-wrap:wrap;gap:3px}
+}
+</style>
+<main>
+<nav aria-label="Highlight a path"><strong>ztatement <small> / 16 Dec 2026</small></strong>
+<button aria-pressed="true" data-path="all">All</button>
+<button aria-pressed="false" data-path="grant">Consent</button>
+<button aria-pressed="false" data-path="source">Capture</button>
+<button aria-pressed="false" data-path="check">Verify</button></nav>
+<section class="grant">
+<b>Operator → site issuer</b>
+<p> · One account, one Space. Separate approval for bot DMs.</p>
+</section>
+<div class="lane grant"><i>↓</i> Scope &amp; key version · setup only</div>
+<section class="source">
+<header>Rakazo source <span>Plaintext checked locally</span></header>
+<div class="flow">
+<article><h2>Rakazo PostgreSQL</h2><p>Encrypted events and rows<br>Active groups + bot DMs</p></article>
+<i>→</i>
+<article><h2>Read-only origin</h2><p>Match author, text &amp; reply<br>SHA-256 via Unix socket</p></article>
+<i>→</i>
+<article><h2>Watcher</h2><p>Ed25519 service key<br>Per-thread SQLite</p></article>
+</div>
+</section>
+<div class="lane source"><i>↓</i> Signed snapshots · mTLS 8445 · no text</div>
+<section class="check">
+<header>receiver · Central verifier <span>Existing Tailscale node</span></header>
+<div class="flow">
+<article><h2>Receiver</h2><p>Check peer, signature, scope and freshness</p></article>
+<i>→</i>
+<article><h2>Replica + index</h2><p>Resolve exactly one fresh thread for the ID</p></article>
+<i>→</i>
+<article><h2>MCP · /mcp</h2><p>verify_observation<br>Match or deny</p></article>
+</div>
+</section>
+<div class="lane check"><i>↑</i> ID + parent + digest · HTTPS 8443 <i>↓</i> Result</div>
+<section class="clients check">
+<header>Authorized clients <span>Separate credentials</span></header>
+<div class="flow">
+<article><h2>T3 Code</h2><p>ztatement-space<br>Stdio relay · pinned endpoint</p></article>
+<article><h2>Rakazo · ExampleBot</h2><p>ztatement<br>Vault token · HTTPS with SNI</p></article>
+<article><h2>Test client</h2><p>Independent cross-check<br>Separate pinned connection</p></article>
+</div>
+</section>
+<footer>
+<div><b>14 days</b><p>Receipt lifetime from message creation</p></div>
+<div><b>120 seconds</b><p>Maximum age of a signed snapshot</p></div>
+<div><b>Account only</b><p>Includes authorized API posts. No human presence or action grant.</p></div>
+</footer>
+<aside class="source" aria-live="polite">Capture runs without a bot call. Only assigned clients can verify a known message.</aside>
+</main>
+<script>
+const notes={
+  all:document.querySelector('aside').textContent,
+  grant:'The owner approves access independently. Daily checks require no direct client connection to Rakazo and no per-message prompt.',
+  source:'Eligible DMs start after supplemental approval. Edits, deletes and clears invalidate receipts. No message text travels in the snapshot.',
+  check:'A check goes directly to receiver. An unknown ID, stale replica, ambiguous route or changed parent or digest fails closed.'
+}
+for(const button of document.querySelectorAll('button')){
+  button.onclick=()=>{
+    const path=button.dataset.path
+    document.querySelector('main').dataset.focus=path
+    for(const item of document.querySelectorAll('button'))item.setAttribute('aria-pressed',String(item===button))
+    const aside=document.querySelector('aside')
+    aside.className=path==='all'?'source':path
+    aside.textContent=notes[path]
+  }
+}
+</script>
+</html>
