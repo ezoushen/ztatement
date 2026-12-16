@@ -15,6 +15,10 @@ uv sync --locked --group attestor
 
 The example starts two synthetic sources and a receiver on loopback. It verifies the same message ID through two client roles, checks access restrictions and discards the temporary keys and databases. No external account, container or private network is needed.
 
+## Connect a client
+
+A native HTTPS MCP client needs a [receiver URL and its own credential](docs/receiver.md). Run `.venv/bin/python -IB direct_https_test.py` to try the shared endpoint with synthetic clients on loopback.
+
 ## Check a known message
 
 Use the configured MCP connection's `verify_observation` tool. Obtain the exact text and IDs from a trusted source. Hash the original UTF-8 bytes without changing whitespace. For example, `printf %s hello | shasum -a 256` gives the digest below.

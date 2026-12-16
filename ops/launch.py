@@ -146,12 +146,13 @@ def launch():
         require(cfg["store"]["space"] == profile["space"])
         require(cfg["store"]["subject"] != cfg["store"]["collector"])
     check_network(role, cfg, files)
-    bot = role == "receiver" and "botDigest" in cfg["mcp"]
-    require(bot == ("server.pem" in files))
-    if bot:
-        cfg["tls"].update(
-            botCert=tls_file(files["server.pem"]), botKey=tls_file(files["server.key"])
-        )
+    endpoint = cfg["mcp"] if role == "receiver" else {}
+    web = "hostname" in endpoint or "botDigest" in endpoint
+    require(web == ("server.pem" in files))
+    if web:
+        prefix = "server" if "hostname" in endpoint else "bot"
+        cfg["tls"][prefix + "Cert"] = tls_file(files["server.pem"])
+        cfg["tls"][prefix + "Key"] = tls_file(files["server.key"])
     cfg["store"]["directory"] = os.environ["STATE_DIRECTORY"]
     cfg["tls"].update(
         cert=tls_file(files["local.pem"]),

@@ -22,6 +22,7 @@ Expect an exact match, rejections for changed inputs, expiry and restart coverag
 | --- | --- |
 | Scope or source adapter | `node group_source_test.mjs` with Node 24, then the pinned check below |
 | Snapshot delivery | `delivery_test.py`, `probe_retention.py`, `runtime_test.py` |
+| Direct HTTPS MCP | [Two-source loopback test](../direct_https_test.py) with test-only DNS, temporary certificates, scoped clients, revocation and restart |
 | Client configuration | `ops/t3_transport_test.py`, `ops/t3_acceptance_test.py`, `ops/check_pair_test.py` |
 | Standing access | `ops/standing_test.py`, `ops/provision_test.py` |
 | Earlier statement flow | `source_test.py`, `integration.py`, `lab.py`, `rehearsal.py` |
@@ -30,7 +31,7 @@ Run the local regression set from the root. The rehearsal creates temporary Git 
 
 ```sh
 .venv/bin/python -IB candidate_test.py --attestor
-for t in multi_source_test bot_endpoint_test ops/standing_test ops/t3_acceptance_test ops/check_pair_test ops/provision_test stage_test probe_retention runtime_test delivery_test observation_test central_test candidate_test bridge_test source_test reader_test integration lab rehearsal ops/t3_transport_test
+for t in direct_https_test multi_source_test bot_endpoint_test ops/standing_test ops/t3_acceptance_test ops/check_pair_test ops/provision_test stage_test probe_retention runtime_test delivery_test observation_test central_test candidate_test bridge_test source_test reader_test integration lab rehearsal ops/t3_transport_test
 do
   .venv/bin/python -IB "$t.py" || exit 1
 done

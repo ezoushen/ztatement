@@ -177,6 +177,24 @@ def receiver_app(cfg):
     store = cfg["store"]
     endpoint = cfg["mcp"]
     tls = cfg["tls"]
+    if "hostname" in endpoint:
+        require("sources" in store and isinstance(endpoint["hostname"], str))
+        require(
+            set(endpoint)
+            <= {
+                "hostname",
+                "port",
+                "allGroups",
+                "auth",
+                "peers",
+                "sourceAccess",
+                "singleSourceRoles",
+                "toolAccess",
+                "expiresAt",
+            }
+        )
+    else:
+        require(not {"toolAccess", "expiresAt"} & endpoint.keys())
     if "sources" in store:
         require(type(endpoint["port"]) is int and 0 < endpoint["port"] <= 65535)
         require(
@@ -226,6 +244,9 @@ def receiver_app(cfg):
         else "rakazo",
         source_access=endpoint.get("sourceAccess"),
         single_source_roles=endpoint.get("singleSourceRoles"),
+        hostname=endpoint.get("hostname"),
+        tool_access=endpoint.get("toolAccess"),
+        expires_at=endpoint.get("expiresAt", {}) if "hostname" in endpoint else None,
     )
     return app, store, tls
 
@@ -240,22 +261,32 @@ async def receiver(cfg):
         from ops.edge_runtime import run
 
         return await run(app, store, tls, peers, os.environ["RUNTIME_DIRECTORY"])
+    named = "hostname" in endpoint
     server = uvicorn.Server(
         uvicorn.Config(
             app,
             host=tls["bind"],
             port=endpoint["port"],
-            ssl_certfile=tls["cert"],
-            ssl_keyfile=tls["key"],
+            ssl_certfile=tls["serverCert" if named else "cert"],
+            ssl_keyfile=tls["serverKey" if named else "key"],
             proxy_headers=False,
             access_log=False,
             ws="none",
             log_level="warning",
         )
     )
-    if endpoint.get("botDigest") is not None:
+    if named:
+        server.config.load()
+        server.config.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
+
+        def require_hostname(connection, name, context):
+            if name != endpoint["hostname"]:
+                return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+
+        server.config.ssl.sni_callback = require_hostname
+    elif endpoint.get("botDigest") is not None:
         bot_tls(server.config, tls["botCert"], tls["botKey"], endpoint["botHost"])
-    async with await listener(store, tls):
+    async with await listener(store, tls, reject_duplicates=named):
         await server.serve()
     require(server.started)
 

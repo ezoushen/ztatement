@@ -236,7 +236,7 @@ def verify(cfg, args, now):
     }
 
 
-def server(cfg):
+def server(cfg, *, allow_verify=True):
     from mcp import types
     from mcp.server.lowlevel import Server
 
@@ -253,6 +253,8 @@ def server(cfg):
 
     @app.list_tools()
     async def tools():
+        if not allow_verify:
+            return []
         return [
             types.Tool(
                 name="verify_observation",
@@ -272,7 +274,7 @@ def server(cfg):
     @app.call_tool()
     async def call(name, arguments):
         try:
-            require(name == "verify_observation")
+            require(allow_verify and name == "verify_observation")
             result = await asyncio.to_thread(verify, cfg, arguments, int(time.time()))
             return [types.TextContent(type="text", text=json.dumps(result))]
         except Exception:  # noqa: BLE001 - keep event data out of errors

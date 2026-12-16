@@ -153,6 +153,16 @@ def role_server(pins, role, folder, status):
     return server
 
 
+def valid_hostname(name):
+    return (
+        isinstance(name, str)
+        and len(name) <= 253
+        and re.fullmatch(
+            r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", name
+        )
+    )
+
+
 def build(
     pins,
     host,
@@ -167,6 +177,9 @@ def build(
     bot_role="rakazo",
     source_access=None,
     single_source_roles=None,
+    hostname=None,
+    tool_access=None,
+    expires_at=None,
 ):
     if observations is not None:
         from observations import server
@@ -221,18 +234,24 @@ def build(
                 for addr in [str(local), *addresses]
             )
         )
+    if hostname is not None:
+        require(multi and valid_hostname(hostname) and bot is None and bot_host is None)
+        require(isinstance(tool_access, dict) and set(tool_access) == set(auth))
+        require(
+            all(tools in ([], ["verify_observation"]) for tools in tool_access.values())
+        )
+        require(isinstance(expires_at, dict) and expires_at.keys() <= auth.keys())
+        require(all(type(t) is int and t > 0 for t in expires_at.values()))
+        port = host.rsplit(":", 1)[1]
+        host = hostname if port == "443" else f"{hostname}:{port}"
+    else:
+        require(tool_access is None and expires_at is None)
     clients = {host.encode(): auth}
     if bot is not None:
         require(observations is not None and peers is not None)
         require(re.fullmatch("[a-f0-9]{64}", bot) and bot not in auth.values())
         require(bot_role in auth and (multi or bot_role == "rakazo"))
-        require(
-            isinstance(bot_host, str)
-            and len(bot_host) <= 253
-            and re.fullmatch(
-                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", bot_host
-            )
-        )
+        require(valid_hostname(bot_host))
         clients[f"{bot_host}:{host.rsplit(':', 1)[1]}".encode()] = {bot_role: bot}
 
     def view(role):
@@ -248,7 +267,9 @@ def build(
 
     managers = {
         role: StreamableHTTPSessionManager(
-            server(view(role))
+            server(
+                view(role), allow_verify=tool_access is None or bool(tool_access[role])
+            )
             if observations is not None
             else role_server(pins, role, folder, status),
             stateless=True,
@@ -284,6 +305,12 @@ def build(
                 fingerprint = sha256(tokens[0][7:]).hexdigest()
                 for role, expected in clients.get(hosts[0], {}).items():
                     if compare_digest(expected, fingerprint):
+                        if (
+                            expires_at
+                            and role in expires_at
+                            and time.time() >= expires_at[role]
+                        ):
+                            break
                         if peers is not None and (
                             not scope.get("client") or scope["client"][0] != peers[role]
                         ):

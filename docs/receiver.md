@@ -9,7 +9,13 @@
 | Single source | Existing flat store with one collector | Three fields, without `source` |
 | Multiple sources | `store.sources` keyed by signed collector ID | Four fields, including `source` |
 
-Multiple sources are opt-in. Adding a source changes the client contract. Check each client's tool schema and response handling before switching. By default even a role with one allowed source must name it. To keep a three-field client during migration, set `"singleSourceRoles": ["assistant"]` in `mcp` alongside the example below. Each listed role must have exactly one entry in `sourceAccess`. It retains the original response, rejects a supplied source and cannot fall back to another collector. Remove the role from this list when upgrading the client, before granting it a second source.
+Multiple sources are opt-in. Adding a source changes the client contract. Check each client's tool schema and response handling before switching. By default even a role with one allowed source must name it. To keep a three-field client during migration, use `singleSourceRoles` as shown below. Each listed role must have exactly one entry in `sourceAccess`. It retains the original response, rejects a supplied source and cannot fall back to another collector. Remove the role from this list when upgrading the client, before granting it a second source.
+
+## One HTTPS address for all clients
+
+For a direct connection, use the registry below even with one source. Set the MCP client URL to `https://receiver.example.invalid:8443/mcp` and supply its individual `Authorization: Bearer <token>` header through the client’s protected secret store. Use a fresh, independent 32-byte random value encoded as 64 lowercase hexadecimal characters per client. Store only its ASCII SHA-256 digest on the receiver.
+
+The receiver requires TLS 1.3, the configured DNS name in SNI and the matching HTTP authority. It serves no IP-based MCP route in this mode. The signed delivery channel still uses its own mutual TLS credentials.
 
 ## Example binding
 
@@ -36,10 +42,13 @@ This illustrates the receiver portion of a binding. Placeholders deliberately fa
   "tls": {"bind": "10.10.0.1", "port": 8445, "direct": true},
   "mcp": {
     "allGroups": true,
+    "hostname": "receiver.example.invalid",
     "port": 8443,
     "auth": {"reviewer": "<token digest>", "assistant": "<different token digest>"},
     "peers": {"reviewer": "10.10.0.3", "assistant": "10.10.0.4"},
-    "sourceAccess": {"reviewer": ["alpha", "beta"], "assistant": ["alpha"]}
+    "sourceAccess": {"reviewer": ["alpha", "beta"], "assistant": ["alpha"]},
+    "singleSourceRoles": ["assistant"],
+    "toolAccess": {"reviewer": ["verify_observation"], "assistant": ["verify_observation"]}
   }
 }
 ```
@@ -47,11 +56,22 @@ This illustrates the receiver portion of a binding. Placeholders deliberately fa
 - **Source identity.** The map key must equal the producer's signed `collector`. Set `space`, `subject` and the common `audience` to the exact values used by the producer. Every source needs a distinct raw Ed25519 public key and TLS certificate fingerprint, each encoded as 64 lowercase hex digits. Never copy a producer's private signing key to the receiver.
 - **Transport.** Use direct mutual TLS for ingestion and HTTPS for MCP. The two ports must differ. The current implementation supports IPv4 loopback for local tests, or private IPv4 and shared address space for direct peers. The older edge proxy supports a single sender only.
 - **Client access.** Each role needs an exact peer address, a distinct SHA-256 digest of its bearer token's ASCII bytes and a nonempty list of allowed source IDs. Every role must be listed. Omission does not grant access. A client may check any eligible thread in an allowed source with the correct inputs.
-- **Optional named endpoint.** Supply `mcp.botHost`, `mcp.botDigest` and, in multi-source mode, `mcp.botRole`. The endpoint inherits that role's peer and source permissions. Use a dedicated role for narrower access. Install its HTTPS chain and key separately. Single-source installations with a bot token must set `botHost` before upgrading.
+- **Tool permissions.** Give every role an explicit `toolAccess` list. Only `["verify_observation"]` and `[]` are valid. An empty list also blocks direct calls. The verification endpoint has no signing, administration or execution tools.
+- **Expiry.** Omit `expiresAt` for standing access. To expire selected roles, add a map such as `"expiresAt": {"assistant": 1893456000}` under `mcp`. Each value is a positive Unix timestamp in seconds. The server checks it on every request. Unlisted roles retain standing access.
+
+## Rotate or revoke one client
+
+To rotate, replace its digest. To revoke, delete that role from `auth`, `peers`, `sourceAccess`, `toolAccess` and any `singleSourceRoles` or `expiresAt` entries. Replace the protected binding atomically and restart the receiver. Manual changes take effect at restart. Stop the endpoint to revoke the final client. Test that old credentials return HTTP 401 and that an unaffected client can still verify a fresh receipt. Preserve revocations during rollback.
+
+An authorized read may be repeated. Bearer credentials are reusable until expiry or revocation. Signed delivery has separate replay checks. In domain mode an identical cursor and issue time cannot repopulate an index, including after restart. A source can renew unchanged rows by signing a newer snapshot. A lower cursor, older issue time, modified receipt or wrong destination fails.
+
+## Legacy clients
+
+The earlier IP mode omits `hostname`, `toolAccess` and `expiresAt`. Its optional bot-only hostname uses `botHost`, `botDigest` and, for a registry, `botRole`. To migrate, replace those keys with the domain configuration above. Assign the bot its own role, digest, peer and permissions. Remove obsolete IP-only grants. Keep the previous binding and client setup for rollback. Switching from a pinned local bridge to a native HTTPS client transfers certificate validation to that client and tool filtering to the receiver. Verify the intended hostname, trust store and advertised tools before cutover.
 
 ## Connect the runtime
 
-The [runtime](../watcher_runtime.py) takes an absolute existing private `store.directory`, `tls.cert`, `tls.key` and `tls.ca` with the trusted source certificates. The optional hostname endpoint also takes `tls.botCert` and `tls.botKey`. Keep the binding and key files under operator control. The source certificate bundle must match the registry. Use distinct certificate subjects and one IP SAN per source. Source addresses may coincide.
+The [runtime](../watcher_runtime.py) takes an absolute existing private `store.directory`, `tls.cert`, `tls.key` and `tls.ca` with the trusted source certificates. Domain mode also takes `tls.serverCert` and `tls.serverKey` for HTTPS. The legacy bot endpoint uses `tls.botCert` and `tls.botKey` instead. The Linux launcher supplies the appropriate pair from the existing `server.pem` and `server.key` descriptors. Keep the binding and key files under operator control. The source certificate bundle must match the registry. Use distinct certificate subjects and one IP SAN per source. Source addresses may coincide.
 
 The optional [Linux launcher](../ops/launch.py) checks a matching release `revision`, obtains the state directory from systemd and reads the binding and TLS files through read-only descriptors. It checks every leaf in `peer.pem` against the registered fingerprint and address. The sample site-specific firewall and provisioning scripts cover an earlier single-source installation. They do not configure arbitrary networks. Restrict ingress to the declared peers through your own network policy.
 

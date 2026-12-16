@@ -31,7 +31,7 @@ def identity(path):
     return {"cert": str(cert), "key": str(path / "server.key"), "peer": pin}
 
 
-async def exercise(root):
+def fixture(root):
     now = int(time.time())
     local = identity(root)
     bundle = root / "peers.pem"
@@ -63,14 +63,13 @@ async def exercise(root):
             "ca": local["cert"],
             "peer": local["peer"],
         }
-    tokens = {k: token_hex(32) for k in ("reader", "limited", "legacy")}
     query = {
         "messageId": "same",
         "replyTo": "",
         "textSha256": sha256(b"hello").hexdigest(),
     }
 
-    def signed(name, cursor=1, audience="demo"):
+    def signed(name, cursor=1, audience="demo", issued=now):
         group = {"group": "g", "thread": "t"}
         cfg = registry[name] | group | {"audience": audience, "collector": name}
         receipt = seal(
@@ -83,12 +82,19 @@ async def exercise(root):
             | {
                 "scope": scope(cfg),
                 "destination": destination(cfg),
-                "issued": now,
+                "issued": issued,
                 "cursor": cursor,
                 "receipts": [receipt] if cursor == 1 else [],
             },
         )
 
+    return store, tls, clients, query, signed
+
+
+async def exercise(root):
+    store, tls, clients, query, signed = fixture(root)
+    registry = store["sources"]
+    tokens = {k: token_hex(32) for k in ("reader", "limited", "legacy")}
     with socket.socket() as sock:
         sock.bind((tls["bind"], 0))
         endpoint = {
@@ -117,8 +123,8 @@ async def exercise(root):
             with TestCase().assertRaises(ValueError):
                 receiver_app(cfg | {"mcp": endpoint | {"singleSourceRoles": roles}})
         files = {
-            "peer.pem": bundle.read_bytes(),
-            "local.pem": Path(local["cert"]).read_bytes(),
+            "peer.pem": Path(tls["ca"]).read_bytes(),
+            "local.pem": Path(tls["cert"]).read_bytes(),
         }
         network = cfg | {"tls": tls | {"port": 8445}}
         check_network("receiver", network, files)
@@ -155,7 +161,7 @@ async def exercise(root):
             receiver_app(alternate)
         app, bound, intake = receiver_app(cfg)
         url = f"https://127.0.0.1:{endpoint['port']}/mcp"
-        trust = ssl.create_default_context(cafile=local["cert"])
+        trust = ssl.create_default_context(cafile=tls["cert"])
         async with (
             await listener(bound, intake) as server,
             https(root, app, sock),
@@ -207,6 +213,7 @@ async def exercise(root):
             await invoke(c, tool, source="beta", **query)
             await invoke(legacy, tool, deny=True, **query)
             _, cold, _ = receiver_app(cfg)
+            now = int(time.time())
             for replica, stamp in ((cold, now), (bound, now + 121)):
                 with TestCase().assertRaises(ValueError):
                     verify(replica, query | {"source": "beta"}, stamp)

@@ -59,7 +59,7 @@ def checked(key, domain, signed):
         raise ValueError("untrusted source") from None
 
 
-def accept(cfg, envelope, now):
+def accept(cfg, envelope, now, *, reject_duplicates=False):
     key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(cfg["public"]))
     body = checked(key, SNAPSHOT, envelope)
     require(
@@ -129,6 +129,9 @@ def accept(cfg, envelope, now):
                 and prior[2] <= body["issued"]
             )
             if prior[1] == cursor:
+                # A fresh signature may renew unchanged rows. Replaying the same
+                # snapshot must not repopulate a strict receiver's cold index.
+                require(not reject_duplicates or prior[2] < body["issued"])
                 require(
                     db.execute(
                         "SELECT id,expiry,signed FROM receipts ORDER BY id"
@@ -172,7 +175,7 @@ async def send(config, envelope):
             writer.close()
 
 
-async def listener(cfg, config, *, intake=None):
+async def listener(cfg, config, *, intake=None, reject_duplicates=False):
     lock = asyncio.Lock()
     if "sources" in cfg:
         require(intake is None and "source" not in config and "peer" not in config)
@@ -201,7 +204,13 @@ async def listener(cfg, config, *, intake=None):
                 envelope = json.loads(data)
                 async with lock:
                     now = int(time.time())
-                    await asyncio.to_thread(accept, target, envelope, now)
+                    await asyncio.to_thread(
+                        accept,
+                        target,
+                        envelope,
+                        now,
+                        reject_duplicates=reject_duplicates,
+                    )
                     if "index" in target:
                         target["index"].received(envelope["body"], now)
                 writer.write(digest(envelope).encode() + b"\n")
