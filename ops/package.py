@@ -27,6 +27,7 @@ specific = {
     ],
     "receiver": [
         "ops/edge_runtime.py",
+        "ops/direct_ingress.py",
         "central.py",
         "t3_verify.py",
         "project_verify.py",

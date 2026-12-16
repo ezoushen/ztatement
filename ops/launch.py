@@ -79,14 +79,20 @@ def check_network(role, cfg, files):
         return
     network = ip_network("100.64.0.0/10")
     require(local != remote and local in network and remote in network)
-    require("edge" in tls)
-    node = ip_address(tls["edge"])
-    require(node in network and node not in (local, remote))
+    node = None
+    if "edge" in tls:
+        require("direct" not in tls)
+        node = ip_address(tls["edge"])
+        require(node in network and node not in (local, remote))
+    else:
+        require(tls.get("direct") is True)
     require(tls["port"] == 8445)
     if role == "receiver":
         require(mcp["port"] == 8443)
         t3 = ip_address(mcp["peers"]["t3"])
         require(t3 in network and t3 not in (local, remote, node))
+        if node is None:
+            return
         route = json.loads(NODE.read_bytes())["Bind"]
         require(
             route["Self"]["IP"] == tls["edge"]

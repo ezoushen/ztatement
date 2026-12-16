@@ -32,6 +32,20 @@ def network(source, receiver):
     }
     check_network("source", tx, files["source"])
     check_network("receiver", rx, files["receiver"])
+    for role, cfg in (("receiver", rx), ("source", tx)):
+        direct = dict(cfg["tls"], direct=True)
+        del direct["edge"]
+        check_network(role, cfg | {"tls": direct}, files[role])
+        for invalid in (
+            direct | {"direct": False},
+            direct | {"edge": edge},
+            direct | {"port": 8443},
+        ):
+            try:
+                check_network(role, cfg | {"tls": invalid}, files[role])
+            except ValueError:
+                continue
+            raise AssertionError("ambiguous or invalid direct binding")
     for role, cfg, field, updates in (
         ("source", tx, "tls", {"edge": "127.0.0.1"}),
         ("source", tx, "tls", {"edge": source[2]}),

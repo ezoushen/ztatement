@@ -1,0 +1,95 @@
+"""Network ingress for one receiver run. Execute as root with ExecStopPost=... close."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from ipaddress import IPv4Address, ip_network
+
+TABLE = "inet receiver_guard"
+TAG = "ztatement_space_v1"
+
+
+def command(*args, data=None):
+    return subprocess.check_output(args, input=data, text=True, timeout=10).strip()
+
+
+def digest(data):
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def rules(receiver, project, source, interface="tailscale0"):
+    hosts = (receiver, project, source)
+    assert len(set(hosts)) == 3
+    assert all(IPv4Address(ip) in ip_network("100.64.0.0/10") for ip in hosts)
+    assert interface in ("tailscale0", "lab0")
+    return "".join(
+        f'add rule {TABLE} incoming iifname "{interface}" ip saddr {peer} ip daddr {receiver} tcp dport {port} ct state new accept comment "{TAG}"\n'
+        for peer, port in ((project, 8443), (source, 8443), (source, 8445))
+    )
+
+
+def installed():
+    listing = command("nft", "-a", "list", "chain", "inet", "receiver_guard", "incoming")
+    return re.findall(rf'comment "{TAG}"\s+# handle (\d+)', listing)
+
+
+def close():
+    try:
+        command("tailscale", "set", "--shields-up=true")
+        assert command("tailscale", "get", "shields-up") == "true"
+    finally:
+        handles = installed()
+        command(
+            "nft",
+            "-f",
+            "-",
+            data="".join(
+                f"delete rule {TABLE} incoming handle {handle}\n" for handle in handles
+            ),
+        )
+    assert not installed()
+
+
+def open_ports(config):
+    assert not installed()
+    assert command("tailscale", "get", "shields-up") == "true"
+    assert command("tailscale", "get", "ssh") == "false"
+    assert command("tailscale", "get", "webclient") == "false"
+    assert json.loads(command("tailscale", "serve", "status", "--json")) == {}
+    assert command("systemctl", "is-active", "receiver-guard") == "active"
+    baseline = command("nft", "list", "chain", "inet", "receiver_guard", "incoming")
+    assert "policy drop;" in baseline and digest(baseline) == config["baseline"]
+    state = json.loads(command("tailscale", "status", "--json"))
+    receiver, project, source = config["hosts"]
+    assert command("tailscale", "ip", "-4") == receiver
+    ids = {
+        n["TailscaleIPs"][0]: digest(n["ID"])
+        for n in [state["Self"], *state["Peer"].values()]
+        if n.get("TailscaleIPs")
+    }
+    assert [ids[x] for x in (receiver, project, source)] == config["ids"]
+    data = rules(receiver, project, source)
+    command("nft", "--check", "-f", "-", data=data)
+    command("nft", "-f", "-", data=data)
+    try:
+        assert len(installed()) == 3
+        command("tailscale", "set", "--shields-up=false")
+        assert command("tailscale", "get", "shields-up") == "false"
+        assert len(installed()) == 3
+    except BaseException:
+        close()
+        raise
+
+
+if __name__ == "__main__":
+    if not __debug__ or os.geteuid() or command("hostname", "-s") != "receiver-example":
+        sys.exit(1)
+    if sys.argv[1:] == ["close"]:
+        close()
+    elif sys.argv[1:] == ["open"]:
+        open_ports(json.load(sys.stdin))
+    else:
+        sys.exit(1)

@@ -119,6 +119,9 @@ async def exercise(cfg, tls):
 def controller():
     import pwd
 
+    sys.path.insert(0, str(HERE.parent))
+    from direct_ingress import rules
+
     if not __debug__ or not hasattr(os, "unshare"):
         raise RuntimeError(
             "Linux Python with assertions and network namespace support required"
@@ -257,13 +260,10 @@ for addr, port in {checks!r}:
         flows = [(SOURCE, INTAKE), (SOURCE, QUERY), (PROJECT, QUERY)]
         blocked(flows)
         print("PASS default drop with both services listening", flush=True)
-        run(
-            *nft,
-            data="".join(
-                f"add rule inet fixture dedicated ip saddr {addr} ip daddr {RX} tcp dport {port} accept\n"
-                for addr, port in flows
-            ),
+        policy = rules(RX, PROJECT, SOURCE, "lab0").replace(
+            "inet receiver_guard incoming", "inet fixture dedicated"
         )
+        run(*nft, data=policy)
         blocked([(PROJECT, INTAKE), (OTHER, QUERY), (OTHER, INTAKE)])
         print("PASS other client and project intake blocked", flush=True)
         for role, addr in [("rakazo", SOURCE), ("t3", PROJECT)]:

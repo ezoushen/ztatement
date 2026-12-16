@@ -110,6 +110,8 @@ if __name__ == "__main__":
         url, tls = endpoint(path, pin, int(port))
         if len(edge) != int(httpx.URL(url).host != "127.0.0.1"):
             raise ValueError
+        if edge == ["--direct"]:
+            edge = []
         asyncio.run(link(url, tls, auth, *edge))
     except Exception:  # noqa: BLE001 - redact peer and credential errors
         sys.exit("Connection refused")
