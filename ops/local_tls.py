@@ -25,7 +25,7 @@ def handshake(client, server, address):
 
 
 def check_local_tls(folder, address, pin):
-    from source_relay import tls
+    from ztatement.source.source_relay import tls
 
     cert = str(folder / "local.pem")
     if (

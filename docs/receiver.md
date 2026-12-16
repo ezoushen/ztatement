@@ -1,6 +1,6 @@
 # Configure a receiver
 
-[Architecture](../design.md) · [Client contract](verification.md) · [Executable example](../multi_source_test.py)
+[Architecture](architecture.md) · [Client contract](verification.md) · [Executable example](../tests/runtime/multi_source_test.py)
 
 ## Pick one mode
 
@@ -71,7 +71,7 @@ The earlier IP mode omits `hostname`, `toolAccess` and `expiresAt`. Its optional
 
 ## Connect the runtime
 
-The [runtime](../watcher_runtime.py) takes an absolute existing private `store.directory`, `tls.cert`, `tls.key` and `tls.ca` with the trusted source certificates. Domain mode also takes `tls.serverCert` and `tls.serverKey` for HTTPS. The legacy bot endpoint uses `tls.botCert` and `tls.botKey` instead. The Linux launcher supplies the appropriate pair from the existing `server.pem` and `server.key` descriptors. Keep the binding and key files under operator control. The source certificate bundle must match the registry. Use distinct certificate subjects and one IP SAN per source. Source addresses may coincide.
+The [runtime](../ztatement/runtime/watcher_runtime.py) takes an absolute existing private `store.directory`, `tls.cert`, `tls.key` and `tls.ca` with the trusted source certificates. Domain mode also takes `tls.serverCert` and `tls.serverKey` for HTTPS. The legacy bot endpoint uses `tls.botCert` and `tls.botKey` instead. The Linux launcher supplies the appropriate pair from the existing `server.pem` and `server.key` descriptors. Keep the binding and key files under operator control. The source certificate bundle must match the registry. Use distinct certificate subjects and one IP SAN per source. Source addresses may coincide.
 
 The optional [Linux launcher](../ops/launch.py) checks a matching release `revision`, obtains the state directory from systemd and reads the binding and TLS files through read-only descriptors. It checks every leaf in `peer.pem` against the registered fingerprint and address. The sample site-specific firewall and provisioning scripts cover an earlier single-source installation. They do not configure arbitrary networks. Restrict ingress to the declared peers through your own network policy.
 

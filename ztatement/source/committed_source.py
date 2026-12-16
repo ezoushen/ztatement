@@ -1,0 +1,118 @@
+"""Host-side adapter for one independently selected Rakazo message."""
+
+import asyncio
+import json
+import re
+from datetime import datetime
+
+from ztatement.source.source_adapter import RakazoSource
+from ztatement.statements import digest, reference, require, seal
+
+
+def project_snapshot(records, mid):
+    """Authorized host only. Each history covers all message lifecycle events."""
+    snapshot = {}
+    for entry in records:
+        require(entry["complete"] is True and entry["active"] is True)
+        row = entry["message"]
+        (created,) = entry["history"]
+        require(created["type"] == "thread.message.created")
+        require(row["id"] not in snapshot)
+        require("apiAuthorized" not in row)
+        nonce = row["clientNonce"]
+        api = entry.get("apiAuthorized", False)
+        require(
+            type(api) is bool
+            and isinstance(nonce, str)
+            and nonce.startswith("api:") == api
+        )
+        require(
+            isinstance(nonce, str)
+            and re.fullmatch(
+                r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+                nonce.removeprefix("api:"),
+            )
+        )
+        stamp = row["createdAt"]
+        require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", stamp))
+        seconds = int(datetime.fromisoformat(stamp).timestamp())
+        snapshot[row["id"]] = (
+            row
+            | {
+                "apiAuthorized": api,
+                "createdAt": seconds,
+                "original": True,
+                "deleted": False,
+            },
+            [created],
+        )
+    parent = snapshot[mid][0]["replyToMessageId"]
+    require(set(snapshot) == ({mid} if parent is None else {mid, parent}))
+    return snapshot
+
+
+class CommittedSource:
+    """Read one consistent, authenticated snapshot per operation, including its parent."""
+
+    def __init__(self, read, key, space, thread, bot, subject, audience, mid):
+        self.read, self.key = read, key
+        self.space, self.thread, self.bot = space, thread, bot
+        self.subject, self.audience, self.mid = subject, audience, mid
+
+    def messages(self):
+        snapshot = self.read(self.space, self.thread, self.mid)
+
+        def original(mid):
+            row, events = snapshot[mid]
+            (event,) = events
+            require(event["spaceId"] == self.space and event["threadId"] == self.thread)
+            require(
+                event["botId"] == self.bot and event["type"] == "thread.message.created"
+            )
+            payload = event["payload"]
+            require(
+                payload["messageId"] == mid and payload["author"]["id"] == self.subject
+            )
+            require(
+                type(row["seq"]) is int
+                and row["seq"] >= 0
+                and type(payload["seq"]) is int
+            )
+            require(all(payload[k] == row[k] for k in ("seq", "role", "blocks")))
+            require(
+                all(
+                    payload.get(k) == row[k]
+                    for k in ("replyToMessageId", "replyQuote", "replyQuotes")
+                )
+            )
+            return row
+
+        return RakazoSource(
+            original, self.key, self.space, self.subject, self.thread, self.audience
+        )
+
+    def proof(self):
+        return self.messages().proof(self.mid)
+
+    def status(self, query):
+        require(type(query) is dict and set(query) == {"ref", "sid", "challenge"})
+        require(all(re.fullmatch("[0-9a-f]{64}", v) for v in query.values()))
+        try:
+            body = self.proof()["body"]
+            active = reference(body) == query["ref"] and digest(body) == query["sid"]
+        except (KeyError, TypeError, ValueError):
+            active = False
+        return seal(self.key, "current", query | {"active": active})
+
+    async def respond(self, reader, writer):
+        try:
+            async with asyncio.timeout(2):
+                line = await reader.readuntil(b"\n")
+                require(len(line) <= 512)
+                reply = await asyncio.to_thread(self.status, json.loads(line))
+                writer.write(json.dumps(reply).encode() + b"\n")
+                await writer.drain()
+        except Exception:  # noqa: BLE001 - never disclose source data or transport failures
+            return
+        finally:
+            writer.close()

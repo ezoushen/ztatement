@@ -2,7 +2,7 @@
 // listener, general DATABASE_URL, account sessions, or command-line credentials.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { authority, nativeDb, startOrigin } from "../group_origin.mjs";
+import { authority, nativeDb, startOrigin } from "../adapters/rakazo/group_origin.mjs";
 
 const { space } = JSON.parse(readFileSync(new URL("./site.json", import.meta.url)));
 const reader = "ztatement_reader";

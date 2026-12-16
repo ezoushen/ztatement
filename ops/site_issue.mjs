@@ -2,7 +2,7 @@
 // a member. A separate, one-time operator grant authorizes observation.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { envelopeId } from "../group_origin.mjs";
+import { envelopeId } from "../adapters/rakazo/group_origin.mjs";
 
 import profile from "./site.json" with { type: "json" };
 const { space, audience, origin } = profile;

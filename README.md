@@ -10,14 +10,14 @@ From the repository root with Python 3.13 and uv, run the isolated example.
 
 ```sh
 uv sync --locked --group attestor
-.venv/bin/python -IB multi_source_test.py
+.venv/bin/python -IB tests/runtime/multi_source_test.py
 ```
 
 The example starts two synthetic sources and a receiver on loopback. It verifies the same message ID through two client roles, checks access restrictions and discards the temporary keys and databases. No external account, container or private network is needed.
 
 ## Connect a client
 
-A native HTTPS MCP client needs a [receiver URL and its own credential](docs/receiver.md). Run `.venv/bin/python -IB direct_https_test.py` to try the shared endpoint with synthetic clients on loopback.
+A native HTTPS MCP client needs a [receiver URL and its own credential](docs/receiver.md). Run `.venv/bin/python -IB tests/runtime/direct_https_test.py` to try the shared endpoint with synthetic clients on loopback.
 
 ## Check a known message
 
@@ -39,8 +39,8 @@ Use the configured source ID in multi-source mode. Omit `source` when the tool a
 | Task | Guide |
 | --- | --- |
 | Check a reply or interpret a result | [Verification](docs/verification.md) |
-| Understand the components | [Interactive map](docs/architecture.html) · [Architecture](design.md) |
+| Understand the components | [Interactive map](visuals/architecture.html) · [Architecture](docs/architecture.md) |
 | Configure sources and client permissions | [Receiver configuration](docs/receiver.md) |
-| Develop and reproduce tests | [Development](docs/development.md) |
-| Plan a deployment | [Rakazo and T3 example](candidate/SPACE-DEPLOYMENT.md) · [Verification evidence](REPORT.md) |
+| Find a module or run tests | [Code map](docs/development.md#find-the-code) · [Local checks](docs/development.md#choose-a-deeper-check) |
+| Plan a deployment | [Rakazo and T3 example](candidate/SPACE-DEPLOYMENT.md) · [Verification evidence](docs/verification-record.md) |
 | Explore earlier designs | [Design history](candidate/README.md) |

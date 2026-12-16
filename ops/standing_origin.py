@@ -18,8 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(root / "ops"))
-from site_console import (
+if __name__ == "__main__":
+    sys.path.insert(0, str(root))
+
+from ops.site_console import (
     AUDIENCE,
     IMAGE,
     PROFILE,

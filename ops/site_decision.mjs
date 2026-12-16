@@ -10,7 +10,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { envelopeId } from "../group_origin.mjs";
+import { envelopeId } from "../adapters/rakazo/group_origin.mjs";
 import { identify, issue } from "./site_issue.mjs";
 
 // For a site operator to review. No approval, secret material or provider is

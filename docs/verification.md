@@ -1,6 +1,6 @@
 # Verify a message
 
-[Quick example](../README.md) · [Coverage](../design.md) · [Operator checks](receiver.md)
+[Quick example](../README.md) · [Coverage](architecture.md) · [Operator checks](receiver.md)
 
 ## Check the advertised schema
 

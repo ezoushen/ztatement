@@ -36,14 +36,14 @@ git archive "$pin" package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs
         ./node_modules/.bin/prisma generate --schema prisma/schema.prisma
 )
 if [[ $# -eq 2 ]]; then
-    .venv/bin/python -IB rehearsal.py --prisma "$R" --project-fixture
+    .venv/bin/python -IB tests/e2e/rehearsal.py --prisma "$R" --project-fixture
     exit
 fi
-node group_source_test.mjs
-node group_origin_test.mjs
-node ops/site_decision_test.mjs
-node ops/owner_review_test.mjs
-.venv/bin/python -IB ops/site_console_test.py
+node tests/rakazo/group_source_test.mjs
+node tests/rakazo/group_origin_test.mjs
+node tests/ops/site_decision_test.mjs
+node tests/ops/owner_review_test.mjs
+.venv/bin/python -IB tests/ops/site_console_test.py
 (
     cd "$R"
     env -i PATH="$PATH" HOME="$work/home" NODE_ENV=test CI=1 NO_COLOR=1 \
@@ -52,12 +52,12 @@ node ops/owner_review_test.mjs
         packages/adapters/src/secrets/key-provider-conformance.test.ts \
         packages/db/src/encryption/content-keys.test.ts
 )
-"$R/node_modules/.bin/tsx" ops/vault_check.mjs "$R"
-node provider_test.mjs
-"$R/node_modules/.bin/tsx" probe_sidecar.mjs "$R"
-.venv/bin/python -IB probe_stream.py "$R"
-.venv/bin/python -IB probe_prisma.py "$R"
-.venv/bin/python -IB probe_prisma.py "$R" --account
-"$R/node_modules/.bin/tsx" plugin_test.mjs "$R/packages/adapters/src/integrations/plugin-connectors.ts"
-RAKAZO_ADAPTER_PACKAGE="$R/packages/adapters/package.json" .venv/bin/python -IB central_test.py
-.venv/bin/python -IB rehearsal.py --prisma "$R"
+"$R/node_modules/.bin/tsx" tests/rakazo/vault_check.mjs "$R"
+node tests/rakazo/provider_test.mjs
+"$R/node_modules/.bin/tsx" tests/rakazo/probe_sidecar.mjs "$R"
+.venv/bin/python -IB tests/rakazo/probe_stream.py "$R"
+.venv/bin/python -IB tests/rakazo/probe_prisma.py "$R"
+.venv/bin/python -IB tests/rakazo/probe_prisma.py "$R" --account
+"$R/node_modules/.bin/tsx" tests/rakazo/plugin_test.mjs "$R/packages/adapters/src/integrations/plugin-connectors.ts"
+RAKAZO_ADAPTER_PACKAGE="$R/packages/adapters/package.json" .venv/bin/python -IB tests/e2e/central_test.py
+.venv/bin/python -IB tests/e2e/rehearsal.py --prisma "$R"

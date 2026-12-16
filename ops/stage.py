@@ -85,9 +85,12 @@ def stage(role, revision, wanted, data):
             verify(final)
         else:
             folder.rename(final)
-    test = "import sys;sys.path[:0]=['.','vendor'];import watcher_runtime,delivery,space_watcher,observations"
+    test = (
+        "import sys;sys.path[:0]=['.','vendor'];"
+        "from ztatement.runtime import watcher_runtime,delivery,space_watcher,observations"
+    )
     if role == "receiver":
-        test += ";import central"
+        test += ";from ztatement.mcp import central"
     run = subprocess.run(
         ["runuser", "-u", "nobody", "--", "/usr/bin/python3", "-IB", "-c", test],
         cwd=final,

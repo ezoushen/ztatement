@@ -1,6 +1,20 @@
 # Develop and test locally
 
-[Project overview](../README.md) · [Acceptance record](../REPORT.md) · [Earlier experiments](../candidate/README.md)
+[Project overview](../README.md) · [Acceptance record](verification-record.md) · [Earlier experiments](../candidate/README.md)
+
+## Find the code
+
+| Directory | Responsibility |
+| --- | --- |
+| [Runtime](../ztatement/runtime/) | Collect and sign receipts, deliver snapshots and maintain the receiver index. The [watcher](../ztatement/runtime/watcher_runtime.py) starts either role. |
+| [MCP](../ztatement/mcp/) | Expose the [HTTPS endpoint](../ztatement/mcp/central.py) and implement the statement protocol's MCP tools. |
+| [Source](../ztatement/source/) | Read and validate committed messages and provide the authenticated relay. |
+| [Approval](../ztatement/approval/) | Run the separate one-time statement and owner review flow. Both protocols use [shared signing primitives](../ztatement/statements.py). |
+| [Rakazo adapter](../adapters/rakazo/) | Project source events and provide a digest feed. The [plugin](../plugin/) contains client instructions. |
+| [Operations](../ops/) | Package, stage and launch releases. [Client tools](../ops/clients/), [host checks](../ops/checks/) and the [Go edge](../ops/edge/) have separate directories. |
+| [Tests](../tests/) | Exercise each module with [shared fixtures](../tests/support/), [end-to-end scenarios](../tests/e2e/) and [Rakazo probes](../tests/rakazo/). |
+
+Keep the package paths intact when staging a release. The [bundle allowlists](../ops/package.py) select different files for the source and receiver. The [candidate manifest](../candidate/central-files.json) applies only to the earlier statement experiment.
 
 ## Start with a synthetic receipt
 
@@ -8,10 +22,10 @@ Use Python 3.13 and uv at the repository root. The default tests use temporary d
 
 ```sh
 uv sync --locked --group attestor
-.venv/bin/python -IB multi_source_test.py
-.venv/bin/python -IB observation_test.py
-.venv/bin/python -IB runtime_test.py
-.venv/bin/python -IB bot_endpoint_test.py
+.venv/bin/python -IB tests/runtime/multi_source_test.py
+.venv/bin/python -IB tests/runtime/observation_test.py
+.venv/bin/python -IB tests/runtime/runtime_test.py
+.venv/bin/python -IB tests/runtime/bot_endpoint_test.py
 ```
 
 Expect an exact match, rejections for changed inputs, expiry and restart coverage, and client separation. These tests start local processes. They cannot establish production connectivity.
@@ -20,24 +34,21 @@ Expect an exact match, rejections for changed inputs, expiry and restart coverag
 
 | Change | Exercise |
 | --- | --- |
-| Scope or source adapter | `node group_source_test.mjs` with Node 24, then the pinned check below |
-| Snapshot delivery | `delivery_test.py`, `probe_retention.py`, `runtime_test.py` |
-| Direct HTTPS MCP | [Two-source loopback test](../direct_https_test.py) with test-only DNS, temporary certificates, scoped clients, revocation and restart |
-| Client configuration | `ops/t3_transport_test.py`, `ops/t3_acceptance_test.py`, `ops/check_pair_test.py` |
-| Standing access | `ops/standing_test.py`, `ops/provision_test.py` |
-| Earlier statement flow | `source_test.py`, `integration.py`, `lab.py`, `rehearsal.py` |
+| Scope or source adapter | `node tests/rakazo/group_source_test.mjs` with Node 24, then the pinned check below |
+| Snapshot delivery | `tests/runtime/delivery_test.py`, `tests/rakazo/probe_retention.py`, `tests/runtime/runtime_test.py` |
+| Direct HTTPS MCP | [Two-source loopback test](../tests/runtime/direct_https_test.py) with test-only DNS, temporary certificates, scoped clients, revocation and restart |
+| Client configuration | `tests/ops/t3_transport_test.py`, `tests/ops/t3_acceptance_test.py`, `tests/ops/check_pair_test.py` |
+| Standing access | `tests/ops/standing_test.py`, `tests/ops/provision_test.py` |
+| Earlier statement flow | `tests/approval/source_test.py`, `tests/e2e/integration.py`, `tests/e2e/lab.py`, `tests/e2e/rehearsal.py` |
 
-Run the local regression set from the root. The rehearsal creates temporary Git repositories and an HTTP target. It tests single use, restart, revocation, local merge, deployment and rollback on failure. PR approval is simulated.
+Run the [local regression suite](../tests/check.sh) from the root with Node 24, Git and the Python environment above. It also checks that `docs/` contains only Markdown. Keep interactive assets in [visuals](../visuals/).
 
 ```sh
-.venv/bin/python -IB candidate_test.py --attestor
-for t in direct_https_test multi_source_test bot_endpoint_test ops/standing_test ops/t3_acceptance_test ops/check_pair_test ops/provision_test stage_test probe_retention runtime_test delivery_test observation_test central_test candidate_test bridge_test source_test reader_test integration lab rehearsal ops/t3_transport_test
-do
-  .venv/bin/python -IB "$t.py" || exit 1
-done
-node group_source_test.mjs
+bash tests/check.sh
 shasum -a 256 -c SHA256SUMS
 ```
+
+The rehearsal creates temporary Git repositories and an HTTP target. It tests single use, restart, revocation, local merge, deployment and rollback on failure. PR approval is simulated.
 
 The checksum inventory covers tracked inputs except itself and `.gitignore`. Stage intended changes before updating entries. Inspect the inventory diff before trusting a new baseline.
 
@@ -55,7 +66,7 @@ The [script](../ops/pinned_check.sh) exports pinned Git objects, checks the lock
 
 Use only the fixture connection on an isolated project. The flag below replaces ignored test public keys. Allow just one writer. Restart an older verifier before using it.
 
-1. Run `.venv/bin/python -IB rehearsal.py --project-fixture` or the pinned script with `--project-fixture` for the Rakazo-backed fixture.
+1. Run `.venv/bin/python -IB tests/e2e/rehearsal.py --project-fixture` or the pinned script with `--project-fixture` for the Rakazo-backed fixture.
 2. Read the statement and parent JSON lines. Compare the parent with the expected plan, its RFC 8785 digest with the signed context and its ID with the reply target.
 3. Send the statement to `verify_statement`. Check the SID against the canonical source body digest. Relay its fresh challenge to the terminal. Pass the printed status to `verify_status` on the same connection within 30 seconds.
 4. Require an active matching SID, synthetic profile, account-only origin and false execution and presence flags. Reuse and signature changes must fail. Return the checked SID to the terminal.

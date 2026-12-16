@@ -4,6 +4,6 @@
   "server": {
     "enabled": false,
     "command": "/Library/Ztatement/acceptance/.venv/bin/python",
-    "args": ["-IB", "/Library/Ztatement/acceptance/project_verify.py", "/Library/Ztatement/trust/acceptance.json"]
+    "args": ["-IB", "/Library/Ztatement/acceptance/ztatement/mcp/project_verify.py", "/Library/Ztatement/trust/acceptance.json"]
   }
 }

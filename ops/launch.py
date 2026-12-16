@@ -15,8 +15,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from statements import require
-from watcher_runtime import serve
+from ztatement.runtime.watcher_runtime import serve
+from ztatement.statements import require
 
 NODE = Path("/etc/ztatement-edge/node.json")
 

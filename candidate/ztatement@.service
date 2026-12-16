@@ -5,7 +5,7 @@ PartOf=ztatement.socket
 [Service]
 User=ztatement
 Group=ztatement
-ExecStart=/opt/ztatement/acceptance/.venv/bin/python -IB /opt/ztatement/acceptance/ct_signer.py /etc/ztatement/service.json
+ExecStart=/opt/ztatement/acceptance/.venv/bin/python -IB /opt/ztatement/acceptance/ztatement/approval/ct_signer.py /etc/ztatement/service.json
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

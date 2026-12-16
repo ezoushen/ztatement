@@ -1,12 +1,33 @@
 {
   "receiver": [
-    "ct_signer.py", "signer_mcp.py", "central.py", "t3_verify.py", "project_verify.py", "owner_portal.py",
-    "owner_review.py", "review.html", "acceptance.py", "source_relay.py",
-    "statements.py", "pyproject.toml", "uv.lock"
+    "pyproject.toml",
+    "uv.lock",
+    "ztatement/__init__.py",
+    "ztatement/approval/__init__.py",
+    "ztatement/approval/acceptance.py",
+    "ztatement/approval/ct_signer.py",
+    "ztatement/approval/owner_portal.py",
+    "ztatement/approval/owner_review.py",
+    "ztatement/approval/review.html",
+    "ztatement/mcp/__init__.py",
+    "ztatement/mcp/central.py",
+    "ztatement/mcp/project_verify.py",
+    "ztatement/mcp/signer_mcp.py",
+    "ztatement/mcp/t3_verify.py",
+    "ztatement/source/__init__.py",
+    "ztatement/source/source_relay.py",
+    "ztatement/statements.py"
   ],
   "source": [
-    "source_relay.py", "source_reader.py", "committed_source.py",
-    "source_adapter.py", "statements.py", "rakazo_provider.mjs",
-    "pyproject.toml", "uv.lock"
+    "adapters/rakazo/rakazo_provider.mjs",
+    "pyproject.toml",
+    "uv.lock",
+    "ztatement/__init__.py",
+    "ztatement/source/__init__.py",
+    "ztatement/source/committed_source.py",
+    "ztatement/source/source_adapter.py",
+    "ztatement/source/source_reader.py",
+    "ztatement/source/source_relay.py",
+    "ztatement/statements.py"
   ]
 }
