@@ -21,8 +21,9 @@ async function run() {
   const { register } = await import(require.resolve("tsx/esm/api"));
   register();
   const { McpSessions } = await import("/app/packages/adapters/src/mcp/sessions/mcp-sessions.ts");
+  const { McpConnector } = await import("/app/packages/adapters/src/mcp/mcp-connector.ts");
   const server = {
-    id: "fixture", secretId: "fixture-secret", slug: "ztatement",
+    id: "fixture", secretId: "fixture-secret", slug: "ztatement", name: "ztatement", revision: 1,
     transport: "streamable_http", endpoint: `https://${dns}:8443/mcp`,
   };
   const db = { secret: { findFirst: async ({ where }) => {
@@ -36,6 +37,15 @@ async function run() {
   const sessions = new McpSessions(db, vault, { allowPrivateEndpoint: true });
   const signal = AbortSignal.timeout(25000);
   const context = { userId: "fixture-user", spaceId: "fixture-space", signal };
+  // Exercise the Test connection path with the same isolated inputs as the calls.
+  const connector = new McpConnector(db, vault, { allowPrivateEndpoint: true });
+  try {
+    const probe = await connector.probe(server, { ...context, recordHealth: false });
+    assert.equal(probe.status, "ok");
+    assert.equal(probe.toolCount, 1);
+  } finally {
+    await connector.close();
+  }
   const { session } = await sessions.connectSession(server, context, () => {});
   try {
     const { tools } = await session.listTools({ signal });
