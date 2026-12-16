@@ -12,13 +12,21 @@ from mcp.client.stdio import stdio_client
 
 
 def inputs(server, texts, queries):
-    wrapper = (
-        Path.home() / "Library/Application Support/Ztatement/space-v1/t3_acceptance.py"
-    )
+    base = Path.home() / "Library/Application Support/Ztatement/space-v1"
+    timed = base / "t3_acceptance.py"
+    standing = base / "t3_standing.py"
     assert server["enabled"] is True and not server.get("env")
     assert server["command"] == "/Library/Ztatement/acceptance/.venv/bin/python"
-    assert server["args"] == ["-IB", str(wrapper)]
-    assert wrapper.read_bytes() == Path(__file__).with_name(wrapper.name).read_bytes()
+    if server["args"] == ["-IB", str(standing), "--standing"]:
+        wrapper = standing
+        assert wrapper.read_bytes() == Path(__file__).with_name(timed.name).read_bytes()
+    else:
+        assert server["args"] == ["-IB", str(timed)]
+        wrapper = timed
+        assert sha256(wrapper.read_bytes()).hexdigest() == (
+            "ce7558394000b5434cfceb37f8d77f83991546486cf674bf5f738cf3802dd0a5"
+        )
+    assert wrapper.resolve() == wrapper and wrapper.stat().st_nlink == 1
     root, reply = queries
     assert all(set(q) == {"messageId", "replyTo", "textSha256"} for q in queries)
     assert [q["textSha256"] for q in queries] == [

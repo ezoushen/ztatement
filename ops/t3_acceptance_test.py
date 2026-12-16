@@ -3,12 +3,15 @@
 import json
 import os
 import sys
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from t3_acceptance import authorization
+from t3_live_pair import inputs
 
 
 def test(base):
@@ -63,7 +66,45 @@ def test(base):
     )
 
 
+def test_launcher(home):
+    folder = home / "Library/Application Support/Ztatement/space-v1"
+    folder.mkdir(parents=True)
+    script = folder / "t3_standing.py"
+    script.write_bytes(Path(__file__).with_name("t3_acceptance.py").read_bytes())
+    args = ["-IB", str(script), "--standing"]
+    server = {
+        "enabled": True,
+        "command": "/Library/Ztatement/acceptance/.venv/bin/python",
+        "args": args,
+    }
+    texts = ["first", "reply"]
+    pair = [
+        {
+            "messageId": text,
+            "replyTo": "" if text == "first" else "first",
+            "textSha256": sha256(text.encode()).hexdigest(),
+        }
+        for text in texts
+    ]
+    with patch.object(Path, "home", return_value=home):
+        assert inputs(server, texts, pair).args == args
+        for change in (
+            {"args": args[:2]},
+            {"enabled": False},
+            {"env": {"EXTRA": "value"}},
+        ):
+            with TestCase().assertRaises(AssertionError):
+                inputs(server | change, texts, pair)
+        script.write_text("changed")
+        with TestCase().assertRaises(AssertionError):
+            inputs(server, texts, pair)
+    print(
+        "PASS standing pair verifier pins the client command and refuses unapproved arguments or modified launcher"
+    )
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     with TemporaryDirectory() as directory:
         test(Path(directory))
+        test_launcher(Path(directory).resolve())
