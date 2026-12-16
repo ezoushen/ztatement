@@ -88,6 +88,22 @@ def test_launcher(home):
     ]
     with patch.object(Path, "home", return_value=home):
         assert inputs(server, texts, pair).args == args
+        fresh = {
+            "messageId": "new",
+            "replyTo": "",
+            "textSha256": sha256(b"new").hexdigest(),
+        }
+        three = texts + ["new"]
+        assert inputs(server, three, [*pair, fresh], 1000).args == args
+        with TestCase().assertRaises(AssertionError):
+            inputs(server, three, [*pair, fresh])
+        for change in (
+            {"messageId": pair[0]["messageId"]},
+            {"replyTo": pair[0]["messageId"]},
+            {"textSha256": pair[1]["textSha256"]},
+        ):
+            with TestCase().assertRaises(AssertionError):
+                inputs(server, three, [*pair, fresh | change], 1000)
         for change in (
             {"args": args[:2]},
             {"enabled": False},
