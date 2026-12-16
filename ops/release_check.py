@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mesh_check import identity
 
 from delivery import accept, listener, send, snapshot
-from observations import scope
+from observations import SpaceIndex
 from space_watcher import binding
 from statements import digest
 from watcher_runtime import collect, query
@@ -107,8 +107,7 @@ async def exercise(folder, data, identity):
     from central import build
 
     store = BASE | {"directory": str(folder), "public": data["public"]}
-    bound = store | {"group": "g", "thread": "t", "replica": True}
-    bound["db"] = str(folder / (scope(bound) + ".db"))
+    store["index"] = SpaceIndex()
 
     def pair(name):
         sub = folder / name
@@ -137,7 +136,7 @@ async def exercise(folder, data, identity):
             else:
                 raise AssertionError("rollback or tamper")
         print(
-            "PASS receiver loopback two certificate mTLS, ordered snapshots, retries, rollback and tampering denied"
+            "PASS receiver Space index, loopback two certificate mTLS, ordered snapshots, retries, rollback and tampering denied"
         )
         roles = {role: token_hex(32) for role in ("t3", "rakazo", "grok")}
         auth = {role: sha256(v.encode()).hexdigest() for role, v in roles.items()}
@@ -152,7 +151,7 @@ async def exercise(folder, data, identity):
                 sock.bind((HOST, 0))
                 host = HOST + ":" + str(sock.getsockname()[1])
                 url = "https://" + host + "/mcp"
-                app = build(None, host, auth, None, None, observations=bound)
+                app = build(None, host, auth, None, None, observations=store)
                 server = uvicorn.Server(
                     uvicorn.Config(
                         app,

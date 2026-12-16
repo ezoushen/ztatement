@@ -16,7 +16,7 @@ for role in source receiver; do
     uv pip install --offline --only-binary :all: --no-compile-bytecode --link-mode copy \
         --python-platform x86_64-manylinux_2_28 --python-version "$version" \
         --target "$stage/$role" --require-hashes -r "$lock"
-    .venv/bin/python -IB - "$role" "$stage/$role" evidence/space-direct.log <<'PY'
+    .venv/bin/python -IB - "$role" "$stage/$role" evidence/space-standing.log <<'PY'
 import io
 import re
 import sys

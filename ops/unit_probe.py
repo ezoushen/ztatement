@@ -139,8 +139,7 @@ def check(role, rev, manifest):
                     "t3": hashlib.sha256(token.encode()).hexdigest(),
                     "rakazo": secrets.token_hex(32),
                 },
-                "group": "g",
-                "thread": "t",
+                "allGroups": True,
             }
         binding = root / "binding.json"
         binding.write_text(json.dumps(cfg))
