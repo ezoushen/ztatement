@@ -55,7 +55,7 @@ async def exercise(root):
             ws="none",
             log_level="error",
         )
-        bot_tls(config, keys)
+        bot_tls(config, keys / "server.pem", keys / "server.key")
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(sockets=[sock]))
         try:

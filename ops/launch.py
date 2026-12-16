@@ -26,6 +26,8 @@ def inputs(role):
     if role == "source":
         expected.add("observer.key")
     names = os.environ.pop("LISTEN_FDNAMES").split(":")
+    if role == "receiver" and "server.pem" in names:
+        expected.update(("server.pem", "server.key"))
     require(os.environ.pop("LISTEN_PID") == str(os.getpid()))
     require(int(os.environ.pop("LISTEN_FDS")) == len(names) == len(expected))
     require(set(names) == expected)
@@ -34,7 +36,8 @@ def inputs(role):
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(fd)
             require(stat.S_ISREG(st.st_mode) and st.st_uid == 0)
-            require(stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1)
+            modes = (0o600, 0o644) if name == "server.pem" else (0o600,)
+            require(stat.S_IMODE(st.st_mode) in modes and st.st_nlink == 1)
             require(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY)
             require(0 < st.st_size <= 65536)
             files[name] = f.read(st.st_size)
@@ -123,6 +126,12 @@ def launch():
     require(cfg["store"]["space"] == "00000000000000000000000000000001")
     require(cfg["store"]["subject"] != cfg["store"]["collector"])
     check_network(role, cfg, files)
+    bot = role == "receiver" and "botDigest" in cfg["mcp"]
+    require(bot == ("server.pem" in files))
+    if bot:
+        cfg["tls"].update(
+            botCert=tls_file(files["server.pem"]), botKey=tls_file(files["server.key"])
+        )
     cfg["store"]["directory"] = os.environ["STATE_DIRECTORY"]
     cfg["tls"].update(
         cert=tls_file(files["local.pem"]),
