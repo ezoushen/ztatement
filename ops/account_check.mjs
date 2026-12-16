@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { issue } from "./site_issue.mjs";
+import { issue, lookup } from "./site_issue.mjs";
 import { issueApproved, reviewRequest } from "./site_decision.mjs";
 import { writeFileSync } from "node:fs";
 import { envelopeId, delegatedReader } from "../group_origin.mjs";
@@ -157,10 +157,7 @@ try {
   const c = new Client({ connectionString: databaseUrl });
   await c.connect();
   try {
-    const sql = readFileSync(
-      new URL("./account_match.sql", import.meta.url),
-      "utf8",
-    ).replaceAll(site, origin);
+    const sql = lookup.replaceAll(site, origin);
     const args = [
       receipt.client,
       receipt.redirect,

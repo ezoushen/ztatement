@@ -69,8 +69,29 @@ def check_network(role, cfg, files):
         return cert, addr
 
     tls = cfg["tls"]
-    peer, remote = address("peer.pem")
     _, local = address("local.pem")
+    if "sources" in cfg.get("store", {}):
+        require(role == "receiver" and tls["bind"] == str(local))
+        require(tls.get("direct") is True and "edge" not in tls)
+        # Each pinned leaf authenticates exactly one collector on the shared listener.
+        sources = cfg["store"]["sources"]
+        certs = x509.load_pem_x509_certificates(files["peer.pem"])
+        require(len(certs) == len(sources) > 0)
+        require(len({cert.subject for cert in certs}) == len(certs))
+        pins = {}
+        for cert in certs:
+            san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+            (remote,) = san.value.get_values_for_type(x509.IPAddress)
+            pins[cert.fingerprint(hashes.SHA256()).hex()] = str(remote)
+        require(len(pins) == len(sources))
+        require(pins == {s["peer"]: s["address"] for s in sources.values()})
+        require(
+            0 < tls["port"] <= 65535
+            and 0 < cfg["mcp"]["port"] <= 65535
+            and tls["port"] != cfg["mcp"]["port"]
+        )
+        return
+    peer, remote = address("peer.pem")
     require(peer.fingerprint(hashes.SHA256()).hex() == tls["peer"])
     if role == "receiver":
         mcp = cfg["mcp"]
@@ -119,12 +140,11 @@ def launch():
         cfg["revision"] == (root / "REVISION").read_text().strip()
         and cfg["role"] == role
     )
-    require(
-        cfg["store"]["audience"]
-        == "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001"
-    )
-    require(cfg["store"]["space"] == "00000000000000000000000000000001")
-    require(cfg["store"]["subject"] != cfg["store"]["collector"])
+    if "sources" not in cfg["store"]:
+        profile = json.loads((root / "ops" / "site.json").read_bytes())
+        require(cfg["store"]["audience"] == profile["audience"])
+        require(cfg["store"]["space"] == profile["space"])
+        require(cfg["store"]["subject"] != cfg["store"]["collector"])
     check_network(role, cfg, files)
     bot = role == "receiver" and "botDigest" in cfg["mcp"]
     require(bot == ("server.pem" in files))

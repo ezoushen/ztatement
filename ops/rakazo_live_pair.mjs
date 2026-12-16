@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { setDefaultCACertificates } from "node:tls";
 
-const pin = "0000000000000000000000000000000000000000000000000000000000000000";
 const name = "verify_observation";
 
 async function run() {
@@ -13,6 +12,8 @@ async function run() {
   const { pem, token, queries, activatedAt } = JSON.parse(readFileSync(0, "utf8"));
   assert(queries.length === 2 || queries.length === 3);
   const [root, reply, fresh] = queries;
+  const pin = readFileSync("/etc/ztatement-space/receiver.sha256", "utf8").trim();
+  assert.match(pin, /^[a-f0-9]{64}$/);
   const cert = new X509Certificate(pem);
   assert.equal(cert.fingerprint256.replaceAll(":", "").toLowerCase(), pin);
   const [, host] = /^IP Address:(\d+\.\d+\.\d+\.\d+)$/.exec(cert.subjectAltName);

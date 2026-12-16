@@ -22,6 +22,7 @@ sys.path.insert(0, str(root / "ops"))
 from site_console import (
     AUDIENCE,
     IMAGE,
+    PROFILE,
     SPACE,
     UNTIL_REVOKED,
     checked,
@@ -285,7 +286,7 @@ def main():
     if (
         not __debug__
         or os.geteuid()
-        or os.uname().nodename.split(".")[0] != "source-example"
+        or os.uname().nodename.split(".")[0] != PROFILE["sourceHost"]
     ):
         raise RuntimeError
     os.umask(0o077)

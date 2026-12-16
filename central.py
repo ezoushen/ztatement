@@ -1,4 +1,4 @@
-"""receiver HTTPS MCP edge. No signing keys or owner operations in this process."""
+"""Receiver HTTPS MCP edge. No signing keys or owner operations in this process."""
 
 import asyncio
 import json
@@ -24,8 +24,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from project_verify import project_pins
 from statements import check, require
 from t3_verify import public_keys, statement_details
-
-BOT_NAME = "receiver.example.invalid"
 
 
 async def signer_call(path, name, arguments):
@@ -155,35 +153,87 @@ def role_server(pins, role, folder, status):
     return server
 
 
-def build(pins, host, auth, folder, status, *, observations=None, peers=None, bot=None):
+def build(
+    pins,
+    host,
+    auth,
+    folder,
+    status,
+    *,
+    observations=None,
+    peers=None,
+    bot=None,
+    bot_host=None,
+    bot_role="rakazo",
+    source_access=None,
+):
     if observations is not None:
         from observations import server
-    require(
-        set(auth) in ({"rakazo", "t3"}, {"rakazo", "t3", "grok"})
-        and len(set(auth.values())) == len(auth)
-    )
+    multi = observations is not None and "sources" in observations
+    require(bool(auth) and len(set(auth.values())) == len(auth))
+    if multi:
+        require(
+            peers is not None
+            and isinstance(source_access, dict)
+            and set(source_access) == set(auth)
+        )
+        for names in source_access.values():
+            require(
+                isinstance(names, list)
+                and names
+                and set(names) <= observations["sources"].keys()
+            )
+    else:
+        require(
+            source_access is None
+            and set(auth) in ({"rakazo", "t3"}, {"rakazo", "t3", "grok"})
+        )
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
     if peers is not None:
-        require(set(peers) == set(auth) and peers["t3"] != peers["rakazo"])
-        require(peers.get("grok", peers["rakazo"]) == peers["rakazo"])
+        require(set(peers) == set(auth))
+        if not multi:
+            require(peers["t3"] != peers["rakazo"])
+            require(peers.get("grok", peers["rakazo"]) == peers["rakazo"])
         local = ip_address(host.rsplit(":", 1)[0])
-        network = ip_network("127.0.0.0/8" if local.is_loopback else "100.64.0.0/10")
+        networks = ["127.0.0.0/8"] if local.is_loopback else ["100.64.0.0/10"]
+        addresses = list(peers.values())
+        if multi:
+            addresses.extend(s["address"] for s in observations["sources"].values())
+            if not local.is_loopback:
+                networks.extend(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
         require(
-            local in network
-            and all(
-                isinstance(ip, str) and ip_address(ip) in network
-                for ip in peers.values()
+            all(
+                isinstance(addr, str)
+                and any(ip_address(addr) in ip_network(n) for n in networks)
+                for addr in [str(local), *addresses]
             )
         )
     clients = {host.encode(): auth}
     if bot is not None:
         require(observations is not None and peers is not None)
         require(re.fullmatch("[a-f0-9]{64}", bot) and bot not in auth.values())
-        # The native Bot token is only valid at the DNS endpoint, from its approved peer.
-        clients[f"{BOT_NAME}:{host.rsplit(':', 1)[1]}".encode()] = {"rakazo": bot}
+        require(bot_role in auth and (multi or bot_role == "rakazo"))
+        require(
+            isinstance(bot_host, str)
+            and len(bot_host) <= 253
+            and re.fullmatch(
+                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", bot_host
+            )
+        )
+        clients[f"{bot_host}:{host.rsplit(':', 1)[1]}".encode()] = {bot_role: bot}
+
+    def view(role):
+        if multi:
+            return {
+                "sources": {
+                    name: observations["sources"][name] for name in source_access[role]
+                }
+            }
+        return observations
+
     managers = {
         role: StreamableHTTPSessionManager(
-            server(observations)
+            server(view(role))
             if observations is not None
             else role_server(pins, role, folder, status),
             stateless=True,

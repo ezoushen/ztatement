@@ -13,6 +13,7 @@ common = [
     "space_watcher.py",
     "delivery.py",
     "watcher_runtime.py",
+    "ops/site.json",
 ]
 specific = {
     "source": [
@@ -40,7 +41,7 @@ specific = {
 }
 
 
-def bundle(role, revision, vendor):
+def bundle(role, revision, vendor, *, site=None):
     files = {}
     for name in common + specific[role]:
         files[name] = subprocess.check_output(["git", "show", revision + ":" + name])
@@ -48,6 +49,17 @@ def bundle(role, revision, vendor):
     for path in ("ops/launch.py", "ops/ztatement-space.service"):
         files[path] = subprocess.check_output(["git", "show", revision + ":" + path])
         assert files[path] == Path(path).read_bytes()
+    if site is not None:
+        # Bind the operator-reviewed, public site profile into this release manifest.
+        import json
+
+        profile = json.loads(site)
+        expected = json.loads(files["ops/site.json"])
+        if profile.keys() != expected.keys() or not all(
+            isinstance(v, str) and v for v in profile.values()
+        ):
+            raise ValueError("invalid site profile")
+        files["ops/site.json"] = json.dumps(profile, sort_keys=True).encode()
     directive = (
         "OpenFile=/etc/ztatement-space/observer.key:observer.key:read-only"
         if role == "source"

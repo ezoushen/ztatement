@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 import platform
 import re
@@ -22,15 +23,14 @@ def stage(role, revision, wanted, data):
     assert sha(data) == wanted and platform.machine() == "x86_64"
     version = "3.12" if role == "source" else "3.13"
     assert sys.version.split(".")[:2] == version.split(".")
+    profile = json.loads(Path(__file__).with_name("site.json").read_bytes())
     if role == "source":
-        import json
-
         state = json.loads(
             subprocess.check_output(["tailscale", "status", "--peers=false", "--json"])
         )
-        assert state["Self"]["DNSName"].split(".")[0] == "source-example"
+        assert state["Self"]["DNSName"].split(".")[0] == profile["sourceHost"]
     else:
-        assert os.uname().nodename.split(".")[0] == "receiver-example"
+        assert os.uname().nodename.split(".")[0] == profile["receiverHost"]
         assert (
             subprocess.run(
                 ["systemctl", "is-active", "--quiet", "receiver-guard"], check=False
@@ -76,6 +76,7 @@ def stage(role, revision, wanted, data):
         manifest = sha((folder / "MANIFEST").read_bytes())
         assert (folder / "REVISION").read_text().strip() == revision
         assert (folder / "ROLE").read_text().strip() == role
+        assert json.loads((folder / "ops/site.json").read_bytes()) == profile
         verify(folder)
         if final.exists():
             assert {p.relative_to(folder) for p in folder.rglob("*")} == {

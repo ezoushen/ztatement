@@ -47,59 +47,55 @@ header{flex-wrap:wrap;gap:3px}
 }
 </style>
 <main>
-<nav aria-label="Highlight a path"><strong>ztatement <small> / 16 Dec 2026</small></strong>
+<nav aria-label="Highlight a path"><strong>ztatement <small> / Multi-source receiver</small></strong>
 <button aria-pressed="true" data-path="all">All</button>
-<button aria-pressed="false" data-path="grant">Consent</button>
-<button aria-pressed="false" data-path="source">Capture</button>
+<button aria-pressed="false" data-path="grant">Trust</button>
+<button aria-pressed="false" data-path="source">Sources</button>
 <button aria-pressed="false" data-path="check">Verify</button></nav>
 <section class="grant">
-<b>Operator → site issuer</b>
-<p> · One account, one Space. Separate approval for bot DMs.</p>
+<b>Operator policy</b>
+<p> · Pin each source independently. Grant each client a list of allowed sources.</p>
 </section>
-<div class="lane grant"><i>↓</i> Scope &amp; key version · setup only</div>
-<section class="source">
-<header>Rakazo source <span>Plaintext checked locally</span></header>
+<div class="lane grant"><i>↓</i> One receiver audience · independent identities</div>
+<section class="source clients">
+<header>Observation sources <span>Example collectors · same or separate hosts</span></header>
 <div class="flow">
-<article><h2>Rakazo PostgreSQL</h2><p>Encrypted events and rows<br>Active groups + bot DMs</p></article>
-<i>→</i>
-<article><h2>Read-only origin</h2><p>Match author, text &amp; reply<br>SHA-256 via Unix socket</p></article>
-<i>→</i>
-<article><h2>Watcher</h2><p>Ed25519 service key<br>Per-thread SQLite</p></article>
+<article><h2>Source α · alpha</h2><p>Account event → exact text digest<br>Ed25519 key A · TLS certificate A</p></article>
+<article><h2>Source β · beta</h2><p>Account event → exact text digest<br>Ed25519 key B · TLS certificate B</p></article>
 </div>
 </section>
-<div class="lane source"><i>↓</i> Signed snapshots · mTLS 8445 · no text</div>
+<div class="lane source"><i>↓</i> Signed snapshots · mutual TLS · no text</div>
 <section class="check">
-<header>receiver · Central verifier <span>Existing Tailscale node</span></header>
+<header>Receiver <span>One audience · separate source indexes</span></header>
 <div class="flow">
-<article><h2>Receiver</h2><p>Check peer, signature, scope and freshness</p></article>
+<article><h2>Authenticate</h2><p>Certificate + address<br>Signature + signed scope</p></article>
 <i>→</i>
-<article><h2>Replica + index</h2><p>Resolve exactly one fresh thread for the ID</p></article>
+<article><h2>Replicate</h2><p>One database per scope<br>Fresh routes per source</p></article>
 <i>→</i>
 <article><h2>MCP · /mcp</h2><p>verify_observation<br>Match or deny</p></article>
 </div>
 </section>
-<div class="lane check"><i>↑</i> ID + parent + digest · HTTPS 8443 <i>↓</i> Result</div>
+<div class="lane check"><i>↑</i> Source + ID + parent + digest <i>↓</i> Result</div>
 <section class="clients check">
-<header>Authorized clients <span>Separate credentials</span></header>
+<header>Verification clients <span>HTTPS · role-specific access</span></header>
 <div class="flow">
-<article><h2>T3 Code</h2><p>ztatement-space<br>Stdio relay · pinned endpoint</p></article>
-<article><h2>Rakazo · ExampleBot</h2><p>ztatement<br>Vault token · HTTPS with SNI</p></article>
-<article><h2>Test client</h2><p>Independent cross-check<br>Separate pinned connection</p></article>
+<article><h2>Reviewer · α + β</h2><p>Checks either source by its explicit ID.</p></article>
+<article><h2>Assistant · α only</h2><p>Cannot query β, even with matching text.</p></article>
 </div>
 </section>
 <footer>
 <div><b>14 days</b><p>Receipt lifetime from message creation</p></div>
 <div><b>120 seconds</b><p>Maximum age of a signed snapshot</p></div>
-<div><b>Account only</b><p>Includes authorized API posts. No human presence or action grant.</p></div>
+<div><b>Account only</b><p>No proof of human presence or authority to act.</p></div>
 </footer>
-<aside class="source" aria-live="polite">Capture runs without a bot call. Only assigned clients can verify a known message.</aside>
+<aside class="source" aria-live="polite">An application can be both a source and a client. Each role needs its own credentials.</aside>
 </main>
 <script>
 const notes={
   all:document.querySelector('aside').textContent,
-  grant:'The owner approves access independently. Daily checks require no direct client connection to Rakazo and no per-message prompt.',
-  source:'Eligible DMs start after supplemental approval. Edits, deletes and clears invalidate receipts. No message text travels in the snapshot.',
-  check:'A check goes directly to receiver. An unknown ID, stale replica, ambiguous route or changed parent or digest fails closed.'
+  grant:'Access to a client tool never registers a new source. Operators configure trust independently of host placement.',
+  source:'A collector signs its source ID as part of the scope. The receiver checks the original signature before updating the index.',
+  check:'An identical message ID in two sources is safe to query separately. An ambiguous ID within the requested source is denied.'
 }
 for(const button of document.querySelectorAll('button')){
   button.onclick=()=>{

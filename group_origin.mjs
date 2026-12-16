@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { listen } from "./group_port.mjs";
 import { project, tenantSource } from "./group_source.mjs";
 
-const audience = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001";
+const { audience } = JSON.parse(readFileSync(new URL("./ops/site.json", import.meta.url)));
 
 // The authority is installed by the origin after account verification. The
 // service cannot create or refresh it. Replacement requires a fresh process.

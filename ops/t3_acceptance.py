@@ -12,7 +12,6 @@ from pathlib import Path
 
 REVISION = "0000000000000000000000000000000000000000"
 TRANSPORT = "9b2415308c8b22c6c6537d6fe6d29e387d76880bbe59125b9a0c89d09e6a4266"
-RECEIVER = "0000000000000000000000000000000000000000000000000000000000000000"
 
 
 def authorization(directory, now, *, standing=False):
@@ -59,7 +58,14 @@ def main():
     script = base / REVISION / "t3_transport.py"
     if sha256(script.read_bytes()).hexdigest() != TRANSPORT:
         raise ValueError
-    sys.argv = [str(script), str(base / "receiver.pem"), RECEIVER, "8443", "--direct"]
+    trusted = Path("/Library/Ztatement/acceptance/receiver.sha256")
+    st = trusted.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        raise ValueError
+    pin = trusted.read_text().strip()
+    if not re.fullmatch("[a-f0-9]{64}", pin):
+        raise ValueError
+    sys.argv = [str(script), str(base / "receiver.pem"), pin, "8443", "--direct"]
     os.environ["ZTATEMENT_SPACE_T3_AUTHORIZATION"] = authorization(
         base, time.time(), standing=standing
     )

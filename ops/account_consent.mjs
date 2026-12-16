@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 
-export const site = "https://chat.example.invalid";
+import profile from "./site.json" with { type: "json" };
+export const site = profile.origin;
+assert(new URL(site).origin === site && site.startsWith("https://"));
 export const name = "ztatement account check";
 const opaque = () => randomBytes(32).toString("base64url");
 const seconds = () => Math.floor(Date.now() / 1000);

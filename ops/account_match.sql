@@ -15,7 +15,7 @@ JOIN public.space_members m ON m."userId" = u.id
 JOIN public.spaces s ON s.id = m."spaceId" AND s."organizationId" = m."organizationId"
 WHERE current_setting('transaction_read_only') = 'on'
   AND c.matches = 1
-  AND c.resources = ARRAY['https://chat.example.invalid/api/mcp']
+  AND c.resources = ARRAY['@ORIGIN@/api/mcp']
   AND c.scopes = ARRAY['mcp:use']
   AND a.name = 'ztatement account check'
   AND a."tokenEndpointAuthMethod" = 'none'
@@ -28,5 +28,5 @@ WHERE current_setting('transaction_read_only') = 'on'
   AND c."createdAt" <= to_timestamp($4) AT TIME ZONE 'UTC' + interval '5 seconds'
   AND $4::bigint BETWEEN $3::bigint AND $3::bigint + 600
   AND now() BETWEEN to_timestamp($4) - interval '5 seconds' AND to_timestamp($4) + interval '5 minutes'
-  AND m."spaceId" = '00000000000000000000000000000001'
+  AND m."spaceId" = '@SPACE@'
   AND u."deactivatedAt" IS NULL AND s."pausedAt" IS NULL AND s."deletingAt" IS NULL;

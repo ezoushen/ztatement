@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from ipaddress import IPv4Address, ip_network
+from pathlib import Path
 
 TABLE = "inet receiver_guard"
 TAG = "ztatement_space_v1"
@@ -85,7 +86,14 @@ def open_ports(config):
 
 
 if __name__ == "__main__":
-    if not __debug__ or os.geteuid() or command("hostname", "-s") != "receiver-example":
+    if (
+        not __debug__
+        or os.geteuid()
+        or command("hostname", "-s")
+        != json.loads(Path(__file__).with_name("site.json").read_bytes())[
+            "receiverHost"
+        ]
+    ):
         sys.exit(1)
     if sys.argv[1:] == ["close"]:
         close()

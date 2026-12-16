@@ -194,6 +194,11 @@ class SpaceIndex:
 
 
 def verify(cfg, args, now):
+    if "sources" in cfg:
+        args = args.copy()
+        name = args.pop("source", None)
+        require(isinstance(name, str) and name in cfg["sources"])
+        return verify(cfg["sources"][name], args, now) | {"source": name}
     require(set(args) == {"messageId", "replyTo", "textSha256"})
     if "index" in cfg:
         require(not {"db", "group", "thread"} & cfg.keys())
@@ -236,24 +241,29 @@ def server(cfg):
     from mcp.server.lowlevel import Server
 
     app = Server("ztatement-observations")
+    fields = {
+        "messageId": ID,
+        "replyTo": "(?:" + ID + ")?",
+        "textSha256": "[0-9a-f]{64}",
+    }
+    description = "Match a past account event by ID, replyTo (empty for root), and lowercase SHA-256 of the exact UTF-8 text. No action authority or live status."
+    if "sources" in cfg:
+        fields["source"] = ID
+        description += " Supply the configured source ID. No cross-source lookup."
 
     @app.list_tools()
     async def tools():
         return [
             types.Tool(
                 name="verify_observation",
-                description="Match a past account event by ID, replyTo (empty for root), and lowercase SHA-256 of the exact UTF-8 text. No action authority or live status.",
+                description=description,
                 inputSchema={
                     "type": "object",
                     "properties": {
                         k: {"type": "string", "pattern": "^" + pattern + "$"}
-                        for k, pattern in (
-                            ("messageId", ID),
-                            ("replyTo", "(?:" + ID + ")?"),
-                            ("textSha256", "[0-9a-f]{64}"),
-                        )
+                        for k, pattern in fields.items()
                     },
-                    "required": ["messageId", "replyTo", "textSha256"],
+                    "required": list(fields),
                     "additionalProperties": False,
                 },
             )

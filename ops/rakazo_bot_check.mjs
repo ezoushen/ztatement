@@ -7,7 +7,7 @@ import { lookup } from "node:dns/promises";
 
 async function run() {
   assert(process.getuid() !== 0 && !process.env.DATABASE_URL);
-  const { host, token, queries, activatedAt } = JSON.parse(readFileSync(0, "utf8"));
+  const { dns, host, token, queries, activatedAt } = JSON.parse(readFileSync(0, "utf8"));
   assert.match(token, /^[0-9a-f]{64}$/);
   const [root, reply, fresh] = queries;
   assert.equal(queries.length, 3);
@@ -15,7 +15,7 @@ async function run() {
   assert.equal(reply.replyTo, root.messageId);
   assert.equal(fresh.replyTo, "");
   assert.equal(new Set(queries.map((q) => q.textSha256)).size, 3);
-  const dns = "receiver.example.invalid";
+  assert.match(dns, /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/);
   assert.deepEqual(await lookup(dns, { all: true }), [{ address: host, family: 4 }]);
   const require = createRequire("/app/apps/api/package.json");
   const { register } = await import(require.resolve("tsx/esm/api"));

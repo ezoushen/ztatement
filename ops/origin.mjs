@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { authority, nativeDb, startOrigin } from "../group_origin.mjs";
 
-const space = "00000000000000000000000000000001";
+const { space } = JSON.parse(readFileSync(new URL("./site.json", import.meta.url)));
 const reader = "ztatement_reader";
 const root = "/run/rakazo-ztatement";
 const socket = "/run/ztatement/space-provider.sock";

@@ -4,7 +4,10 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import profile from "./site.json" with { type: "json" };
 import { begin, site } from "./account_consent.mjs";
+assert.match(profile.space, /^[a-zA-Z0-9_-]{1,192}$/);
+assert.match(profile.historicalMessageId, /^[a-zA-Z0-9_-]{1,192}$/);
 
 export async function ceremony(
   onComplete,
@@ -66,16 +69,16 @@ export async function ceremony(
           ${
             enrollment
               ? `<h2>1. 加入獨立節點</h2>
-          <p>請在 Tailscale 的官方頁面核對目前的網路與裝置 <strong>ztatement-space</strong>。只加入這個新節點，既有 receiver-example 的防護保持開啟。核准後請回到本頁。</p>
+          <p>請在 Tailscale 的官方頁面核對目前的網路與裝置 <strong>ztatement-space</strong>。只加入這個新節點，既有接收端的防護保持開啟。核准後請回到本頁。</p>
           <form method="post" action="${path}/node" target="_blank" rel="noopener"><button>開啟 Tailscale 核准頁</button></form>
           <h2>2. 連結 Rakazo 帳號</h2>`
               : ""
           }
 
-          <p>請確認你在自己的裝置上操作，且準備登入的是 operator 使用的 Rakazo 帳號。</p>
+          <p>請確認你在受信任的裝置 上操作，且準備登入的是你使用的 Rakazo 帳號。</p>
           <p>接下來會前往 <strong>${site}</strong>。請核對要求連線的應用程式名稱為 <strong>ztatement account check</strong>。</p>
           <p>Rakazo 的 mcp:use 可操作 Bot 任務。此工具只建立一次連線，確認帳號，不操作 Bot、不讀訊息，也不要求離線續期。短期權杖不會儲存。</p>
-          <p>這次連結只供 ztatement 專案比對 Space 00000000000000000000000000000001 的成員資格。它不會啟用訊息讀取、變更簽署權或證明真人在場。</p>
+          <p>這次連結只供 ztatement 專案比對 Space ${profile.space} 的成員資格。它不會啟用訊息讀取、變更簽署權或證明真人在場。</p>
           ${authorize ? "<p>帳號核對後會另列讀取範圍。只有你按下核准並完成 macOS 系統驗證，站台才會簽發所列的讀取授權。</p>" : ""}
           <form method="post" action="${path}"><button>前往 Rakazo 核對帳號</button></form>`,
           );
@@ -169,11 +172,11 @@ export async function ceremony(
               200,
               `<h1>已核對你的 Rakazo 帳號</h1>
             <p>請在本機時間 ${time(receipt.completed + 300)} 前完成核准。${standing ? "常駐讀取會跨主機重啟持續運作，直到撤銷。原有的一小時核准不會轉用。" : `本次讀取至 ${time(preview.expiresAt)}，不自動續期。`}</p>
-            ${direct ? `<p>只新增 Space 00000000000000000000000000000001 中你傳給 ExampleBot 及其他 Bot 的新純文字、一般回覆和 API 代發。包括共用 Bot 對話和你的個人 Bot 對話。排除其他作者、背景任務和外部對話。不補簽歷史訊息。</p>
-            <p>沿用 來源端 的既有授權金鑰。只新增此範圍的核准，群組設定保持不變。既有 T3 專案與 ExampleBot 可用訊息 ID、父訊息 ID 和摘要查驗。可在 來源端 撤銷私訊讀取。</p>` : `<p>來源端 簽發程式 00000000 僅在站台內重新封裝指定 Space 的當前金鑰。金鑰能解密此版 Space 內容，以下範圍由站台唯讀程式限制。</p>
-            <p>Space 00000000000000000000000000000001 的所有有效群組，只採計你帳號的純文字和直接回覆，含 API 代發。排除私訊和其他作者。${standing ? "只收新訊息。過往存證可因編輯、刪除或清空而失效。" : "另限單筆核對舊訊息 example-message-01，不補簽。"}</p>`}
-            <p>來源端 與接收端 的存證效期為 14 天，僅保存摘要與必要識別資料，僅供 ztatement 專案查驗。無逐筆真人簽章或 T3 執行權。</p>
-            ${standing && !direct ? "<p>允許既有受信任用戶端查驗這個 Space 各有效群組的存證，不新增 Bot 權限。可要求在 來源端 撤銷常駐讀取，或在站台移除成員資格。</p>" : ""}
+            ${direct ? `<p>只新增 Space ${profile.space} 中你傳給已核准範圍的 Bot 的新純文字、一般回覆和 API 代發。包括共用 Bot 對話和你的個人 Bot 對話。排除其他作者、背景任務和外部對話。不補簽歷史訊息。</p>
+            <p>沿用 來源站台的既有授權金鑰。只新增此範圍的核准，群組設定保持不變。既有 T3 專案與已指派的 Bot 可用訊息 ID、父訊息 ID 和摘要查驗。可在 來源站台 撤銷私訊讀取。</p>` : `<p>來源站台 簽發程式 00000000 僅在站台內重新封裝指定 Space 的當前金鑰。金鑰能解密此版 Space 內容，以下範圍由站台唯讀程式限制。</p>
+            <p>Space ${profile.space} 的所有有效群組，只採計你帳號的純文字和直接回覆，含 API 代發。排除私訊和其他作者。${standing ? "只收新訊息。過往存證可因編輯、刪除或清空而失效。" : `另限單筆核對舊訊息 ${profile.historicalMessageId}，不補簽。`}</p>`}
+            <p>來源站台與接收端 的存證效期為 14 天，僅保存摘要與必要識別資料，僅供 ztatement 專案查驗。無逐筆真人簽章或 T3 執行權。</p>
+            ${standing && !direct ? "<p>允許既有受信任用戶端查驗這個 Space 各有效群組的存證，不新增 Bot 權限。可要求在 來源站台 撤銷常駐讀取，或在站台移除成員資格。</p>" : ""}
             <p>核准編號 <strong>${preview.request.slice(0, 12)}</strong>。請在 macOS 系統視窗核對相同編號。</p>
             <form method="post" action="${review}"><button>${direct ? "核准新增 Bot 私訊存證" : standing ? "核准常駐讀取與全群組查驗" : "核准本次一小時讀取"}</button></form>
             <form method="post" action="${review}/cancel"><button>取消申請</button></form>`,

@@ -15,9 +15,11 @@ import httpx
 import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from central import BOT_NAME, build
+from central import build
 from central_test import certificate
 from watcher_runtime import bot_tls
+
+BOT_NAME = "receiver.example.invalid"
 
 
 async def exercise(root):
@@ -45,7 +47,7 @@ async def exercise(root):
             build(*args, peers=peers, bot=digest)
         with TestCase().assertRaises(ValueError):
             build(*args, observations={}, bot=digest)
-        app = build(*args, observations={}, peers=peers, bot=digest)
+        app = build(*args, observations={}, peers=peers, bot=digest, bot_host=BOT_NAME)
         config = uvicorn.Config(
             app,
             ssl_certfile=root / "server.pem",
@@ -55,7 +57,7 @@ async def exercise(root):
             ws="none",
             log_level="error",
         )
-        bot_tls(config, keys / "server.pem", keys / "server.key")
+        bot_tls(config, keys / "server.pem", keys / "server.key", BOT_NAME)
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(sockets=[sock]))
         try:

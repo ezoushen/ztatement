@@ -1,0 +1,9 @@
+{
+  "sourceHost": "source-example",
+  "receiverHost": "receiver-example",
+  "origin": "https://chat.example.invalid",
+  "space": "00000000000000000000000000000001",
+  "audience": "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001",
+  "composeSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "historicalMessageId": "example-message-01"
+}

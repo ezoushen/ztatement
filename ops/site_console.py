@@ -15,10 +15,22 @@ from pathlib import Path
 SITE = "0000000000000000000000000000000000000000"
 MANIFEST = "0000000000000000000000000000000000000000000000000000000000000000"
 IMAGE = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-SPACE = "00000000000000000000000000000001"
-AUDIENCE = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001"
+PROFILE = json.loads(Path(__file__).with_name("site.json").read_bytes())
+SPACE = PROFILE["space"]
+AUDIENCE = PROFILE["audience"]
 # Only these three fixed SQL statements from the trusted release can use psql.
-MEMBER = "0000000000000000000000000000000000000000000000000000000000000000"
+_template = Path(__file__).with_name("account_match.sql").read_bytes()
+assert (
+    hashlib.sha256(_template).hexdigest()
+    == "2bcb8d1ffa27733d750c8678b19b3864dbfb8ea17cb005a31ddfd736fd1d03c3"
+)
+assert re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", PROFILE["origin"])
+assert re.fullmatch(r"[A-Za-z0-9_-]{1,192}", SPACE)
+MEMBER = hashlib.sha256(
+    _template.replace(b"@ORIGIN@", PROFILE["origin"].encode()).replace(
+        b"@SPACE@", SPACE.encode()
+    )
+).hexdigest()
 PREVIEW = "093ab24e63c285d963f0a7ce486aa8b07bee1d2683bc596f6f6bf93b9826d6e7"
 RECORD = "d926c0403a7661537480aa460ddb99a399eac0ab03f1725dc23edc91b6b71e6b"
 
@@ -245,7 +257,9 @@ def private(path, uid=0):
 
 
 def site_paths(*, direct=False):
-    assert os.geteuid() == 0 and os.uname().nodename.split(".")[0] == "source-example"
+    assert (
+        os.geteuid() == 0 and os.uname().nodename.split(".")[0] == PROFILE["sourceHost"]
+    )
     assert not os.getenv("DOCKER_HOST") and not os.getenv("DOCKER_CONTEXT")
     assert checked(
         "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"
@@ -306,10 +320,7 @@ def site_paths(*, direct=False):
         )
 
     config = Path(meta("config_files"))
-    assert (
-        hashlib.sha256(config.read_bytes()).hexdigest()
-        == "0000000000000000000000000000000000000000000000000000000000000000"
-    )
+    assert hashlib.sha256(config.read_bytes()).hexdigest() == PROFILE["composeSha256"]
     assert config.parent == Path(meta("working_dir")) and not meta("environment_file")
     assert checked("findmnt", "-n", "-o", "FSTYPE", "-T", "/run") == "tmpfs"
     return pg, release, config.parent / ".env"

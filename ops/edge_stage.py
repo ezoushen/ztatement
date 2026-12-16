@@ -1,4 +1,4 @@
-"""Install a dormant private service node on receiver, without registering it."""
+"""Install a dormant private service node on the receiver, without registering it."""
 
 import hashlib
 import json
@@ -15,7 +15,13 @@ def get(*args):
 
 def stage(revision, binary, template, expected, network):
     assert not sys.flags.optimize and os.geteuid() == 0
-    assert get("hostname", "-s") == "receiver-example" and os.uname().machine == "x86_64"
+    assert (
+        get("hostname", "-s")
+        == json.loads(Path(__file__).with_name("site.json").read_bytes())[
+            "receiverHost"
+        ]
+        and os.uname().machine == "x86_64"
+    )
     assert re.fullmatch("[a-f0-9]{40}", revision) and template.count("@REVISION@") == 1
     assert hashlib.sha256(binary).hexdigest() == expected
     assert get("tailscale", "get", "shields-up") == "true"

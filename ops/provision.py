@@ -89,10 +89,8 @@ def install(role, revision, manifest):
     command("systemd-analyze", "verify", str(folder / "ztatement-space.service"))
     state = json.loads(command("tailscale", "status", "--json", "--peers=false"))
     assert state["BackendState"] == "Running"
-    assert (
-        state["Self"]["DNSName"].split(".")[0]
-        == {"source": "source-example", "receiver": "receiver-example"}[role]
-    )
+    profile = json.loads((folder / "ops/site.json").read_bytes())
+    assert state["Self"]["DNSName"].split(".")[0] == profile[role + "Host"]
     addr = command("tailscale", "ip", "-4")
     if role == "receiver":
         command("systemctl", "is-active", "--quiet", "receiver-guard")

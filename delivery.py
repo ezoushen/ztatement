@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -173,11 +174,23 @@ async def send(config, envelope):
 
 async def listener(cfg, config, *, intake=None):
     lock = asyncio.Lock()
+    if "sources" in cfg:
+        require(intake is None and "source" not in config and "peer" not in config)
+        by_pin = {s["peer"]: s for s in cfg["sources"].values()}
+        require(len(by_pin) == len(cfg["sources"]) > 0)
 
     async def receive(reader, writer):
         try:
             async with asyncio.timeout(20):
-                peer(writer, config)
+                target = cfg
+                if "sources" in cfg:
+                    cert = writer.get_extra_info("ssl_object").getpeercert(
+                        binary_form=True
+                    )
+                    target = by_pin[sha256(cert).hexdigest()]
+                    require(writer.get_extra_info("peername")[0] == target["address"])
+                else:
+                    peer(writer, config)
                 if intake is not None:
                     from ops.edge_runtime import from_node
 
@@ -188,9 +201,9 @@ async def listener(cfg, config, *, intake=None):
                 envelope = json.loads(data)
                 async with lock:
                     now = int(time.time())
-                    await asyncio.to_thread(accept, cfg, envelope, now)
-                    if "index" in cfg:
-                        cfg["index"].received(envelope["body"], now)
+                    await asyncio.to_thread(accept, target, envelope, now)
+                    if "index" in target:
+                        target["index"].received(envelope["body"], now)
                 writer.write(digest(envelope).encode() + b"\n")
                 await writer.drain()
         except Exception:  # noqa: BLE001 - do not echo rejected data

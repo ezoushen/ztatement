@@ -36,10 +36,10 @@ from source_relay import exchange, serve_current, serve_source
 from source_test import row
 
 
-def certificate(root, *, dns=None):
+def certificate(root, *, dns=None, common_name="127.0.0.1"):
     key = ec.generate_private_key(ec.SECP256R1())
     now = dt.datetime.now(dt.UTC)
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "127.0.0.1")])
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, common_name)])
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)

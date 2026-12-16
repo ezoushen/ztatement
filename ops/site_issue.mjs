@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { envelopeId } from "../group_origin.mjs";
 
-const lookup = readFileSync(
+import profile from "./site.json" with { type: "json" };
+const { space, audience, origin } = profile;
+assert.match(space, /^[A-Za-z0-9_-]{1,192}$/);
+assert.match(origin, /^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/);
+export const lookup = readFileSync(
   new URL("./account_match.sql", import.meta.url),
   "utf8",
-);
-const space = "00000000000000000000000000000001";
-const audience = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001";
+).replaceAll("@ORIGIN@", origin).replaceAll("@SPACE@", space);
 const purpose = "group-observation";
 const reader = "ztatement_reader";
 const now = () => Math.floor(Date.now() / 1000);

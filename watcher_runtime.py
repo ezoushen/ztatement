@@ -10,13 +10,14 @@ import stat
 import struct
 import sys
 import time
+from ipaddress import IPv4Address
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from delivery import MAX_BYTES, listener, send, snapshot, sweep
-from observations import FRESHNESS, SpaceIndex, scope
+from observations import FRESHNESS, ID, SpaceIndex, scope
 from space_watcher import binding, sync_group
 from statements import require
 
@@ -126,9 +127,8 @@ async def clean(directory):
         await asyncio.sleep(60)
 
 
-def bot_tls(config, certificate, key):
+def bot_tls(config, certificate, key, hostname):
     """Use the node's web certificate only for Rakazo's named HTTPS endpoint."""
-    from central import BOT_NAME
 
     config.load()
     web = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -136,7 +136,7 @@ def bot_tls(config, certificate, key):
     web.load_cert_chain(certificate, key)
 
     def select_certificate(connection, name, default):
-        if name == BOT_NAME:
+        if name == hostname:
             connection.context = web
         elif name is not None:
             return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
@@ -144,14 +144,55 @@ def bot_tls(config, certificate, key):
     config.ssl.sni_callback = select_certificate
 
 
-async def receiver(cfg):
-    import uvicorn
+def source_registry(store):
+    """Use the signed collector as the source namespace, independent of its host."""
+    require(set(store) == {"directory", "audience", "sources"})
+    require(isinstance(store["sources"], dict) and store["sources"])
+    sources = {}
+    for name, identity in store["sources"].items():
+        require(
+            re.fullmatch(ID, name)
+            and set(identity) == {"public", "peer", "address", "space", "subject"}
+        )
+        require(
+            all(re.fullmatch("[0-9a-f]{64}", identity[k]) for k in ("peer", "public"))
+        )
+        require(str(IPv4Address(identity["address"])) == identity["address"])
+        bound = identity | {
+            "collector": name,
+            "audience": store["audience"],
+            "directory": store["directory"],
+            "index": SpaceIndex(),
+        }
+        scope(bound | {"group": "check", "thread": "check"})
+        sources[name] = bound
+    for field in ("public", "peer"):
+        require(len({s[field] for s in sources.values()}) == len(sources))
+    return {"sources": sources}
 
+
+def receiver_app(cfg):
     from central import build
 
     store = cfg["store"]
     endpoint = cfg["mcp"]
-    if endpoint.get("allGroups") is True:
+    tls = cfg["tls"]
+    if "sources" in store:
+        require(type(endpoint["port"]) is int and 0 < endpoint["port"] <= 65535)
+        require(
+            type(tls["port"]) is int
+            and 0 <= tls["port"] <= 65535
+            and tls["port"] != endpoint["port"]
+        )
+        require(
+            tls.get("direct") is True and not {"peer", "source", "edge"} & tls.keys()
+        )
+        require(
+            endpoint.get("allGroups") is True
+            and not {"group", "thread"} & endpoint.keys()
+        )
+        store = bound = source_registry(store)
+    elif endpoint.get("allGroups") is True:
         require("group" not in endpoint and "thread" not in endpoint)
         require(not {"db", "group", "thread", "index"} & store.keys())
         store = store | {"index": SpaceIndex()}
@@ -164,7 +205,8 @@ async def receiver(cfg):
         }
         bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
     peers = endpoint["peers"]
-    tls = cfg["tls"] | {"source": peers["rakazo"]}
+    if "sources" not in store:
+        tls = tls | {"source": peers["rakazo"]}
     host = tls["bind"] + ":" + str(endpoint["port"])
     bot = endpoint.get("botDigest")
     if bot is not None:
@@ -178,7 +220,21 @@ async def receiver(cfg):
         observations=bound,
         peers=peers,
         bot=bot,
+        bot_host=endpoint.get("botHost"),
+        bot_role=endpoint["botRole"]
+        if bot is not None and "sources" in store
+        else "rakazo",
+        source_access=endpoint.get("sourceAccess"),
     )
+    return app, store, tls
+
+
+async def receiver(cfg):
+    import uvicorn
+
+    app, store, tls = receiver_app(cfg)
+    endpoint = cfg["mcp"]
+    peers = endpoint["peers"]
     if "edge" in tls:
         from ops.edge_runtime import run
 
@@ -196,8 +252,8 @@ async def receiver(cfg):
             log_level="warning",
         )
     )
-    if bot is not None:
-        bot_tls(server.config, tls["botCert"], tls["botKey"])
+    if endpoint.get("botDigest") is not None:
+        bot_tls(server.config, tls["botCert"], tls["botKey"], endpoint["botHost"])
     async with await listener(store, tls):
         await server.serve()
     require(server.started)
