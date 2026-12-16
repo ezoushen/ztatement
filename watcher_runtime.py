@@ -5,6 +5,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import stat
 import struct
 import sys
@@ -125,6 +126,24 @@ async def clean(directory):
         await asyncio.sleep(60)
 
 
+def bot_tls(config, credentials):
+    """Use the node's web certificate only for Rakazo's named HTTPS endpoint."""
+    from central import BOT_NAME
+
+    config.load()
+    web = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    web.minimum_version = ssl.TLSVersion.TLSv1_3
+    web.load_cert_chain(credentials / "server.pem", credentials / "server.key")
+
+    def select_certificate(connection, name, default):
+        if name == BOT_NAME:
+            connection.context = web
+        elif name is not None:
+            return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+
+    config.ssl.sni_callback = select_certificate
+
+
 async def receiver(cfg):
     import uvicorn
 
@@ -147,8 +166,18 @@ async def receiver(cfg):
     peers = endpoint["peers"]
     tls = cfg["tls"] | {"source": peers["rakazo"]}
     host = tls["bind"] + ":" + str(endpoint["port"])
+    bot = endpoint.get("botDigest")
+    if bot is not None:
+        require(tls.get("direct") is True and endpoint.get("allGroups") is True)
     app = build(
-        None, host, endpoint["auth"], None, None, observations=bound, peers=peers
+        None,
+        host,
+        endpoint["auth"],
+        None,
+        None,
+        observations=bound,
+        peers=peers,
+        bot=bot,
     )
     if "edge" in tls:
         from ops.edge_runtime import run
@@ -167,6 +196,8 @@ async def receiver(cfg):
             log_level="warning",
         )
     )
+    if bot is not None:
+        bot_tls(server.config, Path(os.environ["CREDENTIALS_DIRECTORY"]))
     async with await listener(store, tls):
         await server.serve()
     require(server.started)

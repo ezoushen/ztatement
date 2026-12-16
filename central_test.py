@@ -36,7 +36,7 @@ from source_relay import exchange, serve_current, serve_source
 from source_test import row
 
 
-def certificate(root):
+def certificate(root, *, dns=None):
     key = ec.generate_private_key(ec.SECP256R1())
     now = dt.datetime.now(dt.UTC)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "127.0.0.1")])
@@ -50,7 +50,11 @@ def certificate(root):
         .not_valid_after(now + dt.timedelta(minutes=10))
         .add_extension(
             x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                [
+                    x509.DNSName(dns)
+                    if dns
+                    else x509.IPAddress(ipaddress.ip_address("127.0.0.1"))
+                ]
             ),
             critical=False,
         )

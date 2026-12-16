@@ -25,6 +25,8 @@ from project_verify import project_pins
 from statements import check, require
 from t3_verify import public_keys, statement_details
 
+BOT_NAME = "receiver.example.invalid"
+
 
 async def signer_call(path, name, arguments):
     """One local MCP exchange per socket-activated process."""
@@ -153,7 +155,7 @@ def role_server(pins, role, folder, status):
     return server
 
 
-def build(pins, host, auth, folder, status, *, observations=None, peers=None):
+def build(pins, host, auth, folder, status, *, observations=None, peers=None, bot=None):
     if observations is not None:
         from observations import server
     require(
@@ -173,6 +175,12 @@ def build(pins, host, auth, folder, status, *, observations=None, peers=None):
                 for ip in peers.values()
             )
         )
+    clients = {host.encode(): auth}
+    if bot is not None:
+        require(observations is not None and peers is not None)
+        require(re.fullmatch("[a-f0-9]{64}", bot) and bot not in auth.values())
+        # The native Bot token is only valid at the DNS endpoint, from its approved peer.
+        clients[f"{BOT_NAME}:{host.rsplit(':', 1)[1]}".encode()] = {"rakazo": bot}
     managers = {
         role: StreamableHTTPSessionManager(
             server(observations)
@@ -200,15 +208,16 @@ def build(pins, host, auth, folder, status, *, observations=None, peers=None):
                 return [v for k, v in headers if k == name]
 
             tokens = values(b"authorization")
+            hosts = values(b"host")
             if (
                 scope["scheme"] == "https"
-                and values(b"host") == [host.encode()]
+                and len(hosts) == 1
                 and not values(b"origin")
                 and len(tokens) == 1
                 and re.fullmatch(rb"Bearer [0-9a-f]{64}", tokens[0])
             ):
                 fingerprint = sha256(tokens[0][7:]).hexdigest()
-                for role, expected in auth.items():
+                for role, expected in clients.get(hosts[0], {}).items():
                     if compare_digest(expected, fingerprint):
                         if peers is not None and (
                             not scope.get("client") or scope["client"][0] != peers[role]
