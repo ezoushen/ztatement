@@ -26,6 +26,15 @@ The source checks the account and signs a receipt that binds the message ID, par
 
 ## Install and use
 
+<details>
+<summary>Set up ztatement with an agent</summary>
+
+Copy this prompt into your agent chat.
+
+> Help me set up ztatement using the guide at <https://github.com/ezoushen/ztatement/blob/main/docs/agent-setup.md>. Ask whether I want to try the demo, connect to an existing server, or deploy the full system. Walk me through the steps for my choice and verify that the setup works.
+
+</details>
+
 ### Local installation
 
 Install only the image you need with Docker and the Compose plugin. This example builds the isolated demo. Setup starts no services and registers no clients.

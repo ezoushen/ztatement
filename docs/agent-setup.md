@@ -1,0 +1,9 @@
+# Agent setup guide
+
+Start by asking whether the user wants to try the [isolated demo](docker.md#try-the-demo), connect to an existing receiver, or deploy the full system. For the demo, stop after the checks pass. For an existing service, skip to step 4. Walk through one step at a time and explain how to tell when it worked.
+
+1. **Confirm the scope.** Identify the receiver host, source host, approved account and conversations, and client app. Check Docker and Compose on the service hosts and confirm the source has an [authorized local event feed](source.md#supply-a-local-feed). Keep private keys and tokens out of chat and Git.
+2. **Prepare both hosts.** Run `./setup.sh receiver` on the receiver and `./setup.sh source` on the source. These commands only build images. Prepare the [receiver binding](receiver.md#example-binding) and [source binding](source.md#configure-the-source-host). Check that the source ID, audience, public key and TLS fingerprints agree.
+3. **Deploy each service.** Confirm the targets with the user before changing live services. Follow the [receiver guide](docker.md#run-a-receiver) and run `./deploy.sh receiver`. Once healthy, run `./deploy.sh source` on the source host. Check each service with `docker compose ps`.
+4. **Connect Skills/MCP.** Obtain the approved HTTPS endpoint and permitted source IDs. Help the user store their token in the client’s secret store, [install the skill and register MCP](client.md), then reload the client. Confirm that both `ztatement` and `verify_observation` are available.
+5. **Verify end to end.** Ask the user to send a fresh message and a reply in an approved conversation. [Verify both](../README.md#verify-a-message), then repeat the reply check with a different parent ID and require denial. Report what passed and identify any step still unverified.
