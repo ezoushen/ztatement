@@ -3,3 +3,14 @@ __pycache__/
 .local/
 .scratch/
 evidence/
+
+# Local deployment inputs and generated client credentials
+.env
+.env.local
+site.local.json
+binding.json
+standing.json
+acceptance.json
+*.key
+*.pem
+*.p12

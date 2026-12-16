@@ -6,6 +6,12 @@ Use the [receiver configuration](../docs/receiver.md) as the protocol reference.
 2. Check [service identities](OWNER-CHECK.md), account scope and audience separately. Keep credentials outside the release. Review each adapter's site-specific pins before use.
 3. The Linux example uses systemd read-only descriptors for TLS material. Supply the endpoint hostname and certificate paths independently. Restrict traffic to approved peers.
 
+## Keep site details private
+
+The example uses port 8443 for verification and 8445 for signed deliveries. The Linux adapter assumes a dedicated receiver guard and a separate service identity for the source. Review the example units, listener checks and client settings together before building. An existing installation may use different values.
+
+Keep the real host inventory, addresses, account IDs, service bindings and generated keys outside the checkout. Only synthetic values belong in the tracked profile and test fixtures. Before publishing, check the staged changes and the full history that will be pushed. Ignoring a file only affects untracked copies.
+
 ## Acceptance and rollback
 
 Wait for a fresh delivery. Verify a known root and reply through each authorized client. Change the digest and reply target independently and require both to be denied. Check actual application tool records separately from connection probes.

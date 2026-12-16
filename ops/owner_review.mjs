@@ -68,7 +68,7 @@ const end = new Date(Date.now() + 29 * 60000).toLocaleTimeString("zh-TW", {
   timeZoneName: "short",
   hour12: false,
 });
-const note = `# ztatement 本機核准\n\n[在這台裝置 上開始](${server.url})\n\n請在本機時間 ${end} 前開啟。若連結未開啟，請將下列網址貼到同一台裝置 上的瀏覽器。\n\n${server.url}\n\n核對 Rakazo 站台和應用程式 ztatement account check。返回本機頁面後檢查讀取範圍，並在五分鐘內按「${direct ? "核准新增 Bot 私訊存證" : standing ? "核准常駐讀取與全群組查驗" : "核准本次一小時讀取"}」。核對 macOS 視窗和網頁的十二碼編號一致，再自行完成系統驗證。若編號不同請取消。請勿傳送連結、密碼或驗證碼。\n`;
+const note = `# ztatement 本機核准\n\n[在這台裝置上開始](${server.url})\n\n請在本機時間 ${end} 前開啟。若連結未開啟，請將下列網址貼到同一台裝置上的瀏覽器。\n\n${server.url}\n\n核對 Rakazo 站台和應用程式 ztatement account check。返回本機頁面後檢查讀取範圍，並在五分鐘內按「${direct ? "核准新增 Bot 私訊存證" : standing ? "核准常駐讀取與全群組查驗" : "核准本次一小時讀取"}」。核對 macOS 視窗和網頁的十二碼編號一致，再自行完成系統驗證。若編號不同請取消。請勿傳送連結、密碼或驗證碼。\n`;
 process.on("exit", () => {
   try {
     if (readFileSync(start, "utf8") === note) unlinkSync(start);

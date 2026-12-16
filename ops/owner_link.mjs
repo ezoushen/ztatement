@@ -61,7 +61,7 @@ export async function ceremony(
           req.headers.host !== "127.0.0.1:" + port ||
           req.socket.remoteAddress !== "127.0.0.1"
         )
-          return respond(403, "請從這台裝置 開啟。");
+          return respond(403, "請從這台裝置開啟。");
         if (req.method === "GET" && req.url === path && !started) {
           return respond(
             200,
@@ -75,7 +75,7 @@ export async function ceremony(
               : ""
           }
 
-          <p>請確認你在受信任的裝置 上操作，且準備登入的是你使用的 Rakazo 帳號。</p>
+          <p>請確認你在受信任的裝置上操作，且準備登入的是你使用的 Rakazo 帳號。</p>
           <p>接下來會前往 <strong>${site}</strong>。請核對要求連線的應用程式名稱為 <strong>ztatement account check</strong>。</p>
           <p>Rakazo 的 mcp:use 可操作 Bot 任務。此工具只建立一次連線，確認帳號，不操作 Bot、不讀訊息，也不要求離線續期。短期權杖不會儲存。</p>
           <p>這次連結只供 ztatement 專案比對 Space ${profile.space} 的成員資格。它不會啟用訊息讀取、變更簽署權或證明真人在場。</p>
