@@ -42,6 +42,10 @@ Create `binding.json` in the source configuration directory. Replace the example
 
 Use a raw 32-byte Ed25519 private key readable only by the container user (mode 0400 or 0600). Protect the TLS private key separately. Match the collector, space, subject, audience and public key to the receiver registry. The receiver pins this source's TLS certificate and address. The source pins the receiver's delivery certificate, whose subject alternative name must match `tls.host`.
 
+## Shared HTTPS delivery
+
+For [one HTTPS listener](receiver.md#shared-https-delivery), add `"delivery": "https"` to `tls`. Set `tls.host` to the receiver DNS name without a scheme or path, and set `tls.port` to its MCP port. The publisher sends signed snapshots to `/messages`. Keep the existing source certificate and private key. Set `tls.ca` to the verified receiver HTTPS certificate or its issuing CA and `tls.peer` to the SHA-256 fingerprint of the HTTPS leaf certificate. Update the pin whenever that certificate is renewed. The systemd launcher expects the pinned leaf in `peer.pem`.
+
 ## Start and verify
 
 ```sh

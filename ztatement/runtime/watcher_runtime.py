@@ -182,6 +182,8 @@ def receiver_app(cfg):
     store = cfg["store"]
     endpoint = cfg["mcp"]
     tls = cfg["tls"]
+    if "delivery" in tls:
+        require(tls["delivery"] == "https" and "hostname" in endpoint)
     if "hostname" in endpoint:
         require("sources" in store and isinstance(endpoint["hostname"], str))
         require(type(endpoint.get("allowTls12", False)) is bool)
@@ -207,7 +209,7 @@ def receiver_app(cfg):
         require(
             type(tls["port"]) is int
             and 0 <= tls["port"] <= 65535
-            and tls["port"] != endpoint["port"]
+            and (tls["port"] == endpoint["port"]) == ("delivery" in tls)
         )
         require(
             tls.get("direct") is True and not {"peer", "source", "edge"} & tls.keys()
@@ -269,10 +271,17 @@ async def receiver(cfg):
 
         return await run(app, store, tls, peers, os.environ["RUNTIME_DIRECTORY"])
     named = "hostname" in endpoint
+    shared = tls.get("delivery") == "https"
+    if shared:
+        from ztatement.runtime.messages import PeerProtocol, intake
+
+        app.router.redirect_slashes = False
+        app.add_route("/messages", intake(store, endpoint), methods=["POST"])
     server = uvicorn.Server(
         uvicorn.Config(
             app,
             host=tls["bind"],
+            http=PeerProtocol if shared else "auto",
             port=endpoint["port"],
             ssl_certfile=tls["serverCert" if named else "cert"],
             ssl_keyfile=tls["serverKey" if named else "key"],
@@ -284,6 +293,9 @@ async def receiver(cfg):
     )
     if named:
         server.config.load()
+        if shared:
+            server.config.ssl.load_verify_locations(cafile=tls["ca"])
+            server.config.ssl.verify_mode = ssl.CERT_OPTIONAL
         if endpoint.get("allowTls12"):
             server.config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
             server.config.ssl.set_ciphers("ECDHE+AESGCM")
@@ -297,6 +309,8 @@ async def receiver(cfg):
         server.config.ssl.sni_callback = require_hostname
     elif endpoint.get("botDigest") is not None:
         bot_tls(server.config, tls["botCert"], tls["botKey"], endpoint["botHost"])
+    if shared:
+        return await server.serve()
     async with await listener(store, tls, reject_duplicates=named):
         await server.serve()
     require(server.started)

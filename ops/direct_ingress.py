@@ -21,19 +21,26 @@ def digest(data):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def rules(receiver, project, source, interface="tailscale0"):
+def rules(receiver, project, source, interface="tailscale0", *, shared=False):
     hosts = (receiver, project, source)
     assert len(set(hosts)) == 3
     assert all(IPv4Address(ip) in ip_network("100.64.0.0/10") for ip in hosts)
     assert interface in ("tailscale0", "lab0")
+    routes = (
+        ((project, 443), (source, 443))
+        if shared
+        else ((project, 8443), (source, 8443), (source, 8445))
+    )
     return "".join(
         f'add rule {TABLE} incoming iifname "{interface}" ip saddr {peer} ip daddr {receiver} tcp dport {port} ct state new accept comment "{TAG}"\n'
-        for peer, port in ((project, 8443), (source, 8443), (source, 8445))
+        for peer, port in routes
     )
 
 
 def installed():
-    listing = command("nft", "-a", "list", "chain", "inet", "receiver_guard", "incoming")
+    listing = command(
+        "nft", "-a", "list", "chain", "inet", "receiver_guard", "incoming"
+    )
     return re.findall(rf'comment "{TAG}"\s+# handle (\d+)', listing)
 
 
@@ -72,14 +79,16 @@ def open_ports(config):
         if n.get("TailscaleIPs")
     }
     assert [ids[x] for x in (receiver, project, source)] == config["ids"]
-    data = rules(receiver, project, source)
+    shared = config.get("delivery") == "https"
+    assert "delivery" not in config or shared
+    data = rules(receiver, project, source, shared=shared)
     command("nft", "--check", "-f", "-", data=data)
     command("nft", "-f", "-", data=data)
     try:
-        assert len(installed()) == 3
+        assert len(installed()) == (2 if shared else 3)
         command("tailscale", "set", "--shields-up=false")
         assert command("tailscale", "get", "shields-up") == "false"
-        assert len(installed()) == 3
+        assert len(installed()) == (2 if shared else 3)
     except BaseException:
         close()
         raise

@@ -4,7 +4,7 @@ A client needs the HTTPS MCP connection and the ztatement skill. The connection 
 
 ## Obtain a client binding
 
-Ask the receiver operator for the approved hostname, client token and permitted source IDs. Each client needs a separate identity. The operator sets the peer address, token digest, allowed sources and `verify_observation` access in the [receiver binding](receiver.md#example-binding). Use the HTTPS MCP port, never the snapshot delivery port.
+Ask the receiver operator for the approved hostname, client token and permitted source IDs. Each client needs a separate identity. The operator sets the peer address, token digest, allowed sources and `verify_observation` access in the [receiver binding](receiver.md#example-binding). Use the HTTPS `/mcp` path even when source delivery shares the port.
 
 ## Codex
 

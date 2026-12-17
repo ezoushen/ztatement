@@ -35,6 +35,7 @@ specific = {
         "ztatement/approval/__init__.py",
         "ztatement/mcp/__init__.py",
         "ztatement/runtime/edge_runtime.py",
+        "ztatement/runtime/messages.py",
         "ops/direct_ingress.py",
         "ztatement/mcp/central.py",
         "ztatement/mcp/t3_verify.py",

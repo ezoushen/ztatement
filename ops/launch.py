@@ -88,8 +88,18 @@ def check_network(role, cfg, files):
         require(
             0 < tls["port"] <= 65535
             and 0 < cfg["mcp"]["port"] <= 65535
-            and tls["port"] != cfg["mcp"]["port"]
+            and (tls["port"] == cfg["mcp"]["port"]) == (tls.get("delivery") == "https")
         )
+        return
+    if role == "source" and tls.get("delivery") == "https":
+        require(tls.get("direct") is True and "edge" not in tls)
+        require(0 < tls["port"] <= 65535)
+        (server,) = x509.load_pem_x509_certificates(files["peer.pem"])
+        san = server.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        require(tls["host"] in san.value.get_values_for_type(x509.DNSName))
+        require(server.fingerprint(hashes.SHA256()).hex() == tls["peer"])
+        require(cfg["feed"]["socket"] == "/run/ztatement/space-provider.sock")
+        require(type(cfg["feed"]["uid"]) is int and cfg["feed"]["uid"] > 0)
         return
     peer, remote = address("peer.pem")
     require(peer.fingerprint(hashes.SHA256()).hex() == tls["peer"])

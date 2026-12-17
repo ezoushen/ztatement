@@ -56,7 +56,7 @@ async def running(root, cfg):
         await asyncio.wait_for(proc.wait(), 10)
 
 
-async def exercise(root):
+async def exercise(root, shared=False):
     store, tls, feeds, query, signed = fixture(root)
     web = root / "web"
     web.mkdir()
@@ -76,6 +76,15 @@ async def exercise(root):
             sock.bind(("127.0.0.1", 0))
         tls["port"] = intake.getsockname()[1]
         port = mcp.getsockname()[1]
+    if shared:
+        tls.update(delivery="https", port=port)
+        pin = sha256(
+            ssl.PEM_cert_to_DER_cert(Path(tls["serverCert"]).read_text())
+        ).hexdigest()
+        for feed in feeds.values():
+            feed.update(
+                delivery="https", host=HOST, ca=tls["serverCert"], peer=pin, direct=True
+            )
     url = f"https://{HOST}:{port}/mcp"
     endpoint = {
         "hostname": HOST,
@@ -141,6 +150,38 @@ async def exercise(root):
         for bad in (signed("alpha", audience="wrong"), beta, signed("alpha", issued=1)):
             with check.assertRaises(ValueError):
                 await push("alpha", bad)
+        if shared:
+            uploads = url.replace("/mcp", "/messages")
+            async with httpx.AsyncClient(verify=trust, trust_env=False) as http:
+                for headers in ({}, {"Authorization": "Bearer " + tokens["editor"]}):
+                    assert (
+                        await http.post(uploads, json=alpha, headers=headers)
+                    ).status_code == 403
+            source_tls = ssl.create_default_context(cafile=tls["serverCert"])
+            source_tls.load_cert_chain(feeds["alpha"]["cert"], feeds["alpha"]["key"])
+            async with httpx.AsyncClient(verify=source_tls, trust_env=False) as http:
+                assert (await http.post(url, json={})).status_code == 401
+                assert (
+                    await http.post(
+                        uploads, json=alpha, headers={"Host": "wrong.invalid"}
+                    )
+                ).status_code == 403
+                assert (
+                    await http.post(
+                        uploads,
+                        content=b"{",
+                        headers={"Content-Type": "application/json"},
+                    )
+                ).status_code == 400
+                assert (
+                    await http.post(
+                        uploads,
+                        content=b"x" * (4 * 1024 * 1024 + 1),
+                        headers={"Content-Type": "application/json"},
+                    )
+                ).status_code == 413
+            with check.assertRaises(ValueError):
+                await send(feeds["alpha"] | {"peer": "0" * 64, "port": port}, alpha)
         await push("alpha", alpha)
         async with (
             client(url, tokens["editor"], trust) as editor,
@@ -223,5 +264,7 @@ if __name__ == "__main__":
         assert name in (HOST, HOST.encode(), "127.0.0.1", b"127.0.0.1")
         return dns("127.0.0.1", *args, **kwargs)
 
-    with TemporaryDirectory() as tmp, patch("socket.getaddrinfo", loopback):
-        asyncio.run(exercise(Path(tmp)))
+    for shared in (False, True):
+        with TemporaryDirectory() as tmp, patch("socket.getaddrinfo", loopback):
+            asyncio.run(exercise(Path(tmp), shared))
+    print("PASS separate delivery and single-port HTTPS /messages and /mcp")

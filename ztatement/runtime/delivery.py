@@ -4,9 +4,11 @@ import asyncio
 import json
 import re
 import sqlite3
+import ssl
 import time
 from contextlib import closing
 from hashlib import sha256
+from http.client import HTTPSConnection
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -155,9 +157,32 @@ def sweep(cfg, now):
             db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
 
 
+def post_snapshot(config, data, expected):
+    context = tls(config, False)
+    # The operator may supply just the pinned HTTPS leaf as the trust anchor.
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    connection = HTTPSConnection(
+        config["host"], config["port"], context=context, timeout=20
+    )
+    with closing(connection):
+        connection.connect()
+        cert = connection.sock.getpeercert(binary_form=True)
+        require(sha256(cert).hexdigest() == config["peer"])
+        connection.request(
+            "POST", "/messages", data, {"Content-Type": "application/json"}
+        )
+        with connection.getresponse() as response:
+            require(response.status == 200 and response.read(65) == expected)
+
+
 async def send(config, envelope):
     data = json.dumps(envelope, separators=(",", ":")).encode()
     require(len(data) <= MAX_BYTES)
+    if "delivery" in config:
+        require(config["delivery"] == "https" and "edge" not in config)
+        return await asyncio.to_thread(
+            post_snapshot, config, data, digest(envelope).encode()
+        )
     async with asyncio.timeout(20):
         reader, writer = await asyncio.open_connection(
             config.get("edge", config["host"]),

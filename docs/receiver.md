@@ -17,6 +17,15 @@ For a direct connection, use the registry below even with one source. Set the MC
 
 The receiver requires TLS 1.3 by default, the configured DNS name in SNI and the matching HTTP authority. If a native HTTPS client needs TLS 1.2, set `"allowTls12": true` in `mcp` to also permit TLS 1.2 with ECDHE and AES-GCM on the shared MCP port. This setting applies to all clients of that hostname. Omit it or set it to `false` to restore TLS 1.3 only. It serves no IP-based MCP route in this mode. The signed delivery channel still uses its own mutual TLS credentials.
 
+## Shared HTTPS delivery
+
+Set `tls.delivery` to `"https"` on both hosts and set the receiver’s `tls.port` and `mcp.port` to the same port, typically 443. Keep `tls.direct` enabled. The receiver uses `tls.serverCert` and `tls.serverKey` for both routes and `tls.ca` for source certificates. It must see the original peer address and terminate TLS itself. Allow only the intended peers to reach the listener. A non-root process may need permission to bind a low port.
+
+- `POST /messages` accepts a signed JSON snapshot up to 4 MiB over TLS 1.3. The source must present a trusted certificate matching the registered fingerprint and address. The response contains the digest of the accepted envelope.
+- `/mcp` requires the client's bearer token and registered address. TLS 1.2 compatibility, when enabled, applies only to MCP requests. A bearer token cannot authorize delivery.
+
+Configure the [source](source.md#shared-https-delivery) before switching. Test a fresh delivery and a known message through MCP before retiring the old configuration. To roll back, restore both bindings, certificate files and client URLs together.
+
 ## Example binding
 
 This illustrates the receiver portion of a binding. Placeholders deliberately fail validation. Use independent keys, verified public certificate fingerprints and client token digests. Choose your own addresses, ports, audience and role names.
@@ -54,7 +63,7 @@ This illustrates the receiver portion of a binding. Placeholders deliberately fa
 ```
 
 - **Source identity.** The map key must equal the producer's signed `collector`. Set `space`, `subject` and the common `audience` to the exact values used by the producer. Every source needs a distinct raw Ed25519 public key and TLS certificate fingerprint, each encoded as 64 lowercase hex digits. Never copy a producer's private signing key to the receiver.
-- **Transport.** Use direct mutual TLS for ingestion and HTTPS for MCP. The two ports must differ. The current implementation supports IPv4 loopback for local tests, or private IPv4 and shared address space for direct peers. The older edge proxy supports a single sender only.
+- **Transport.** Use direct mutual TLS for ingestion and HTTPS for MCP. Use distinct ports unless [shared HTTPS delivery](#shared-https-delivery) is enabled. The current implementation supports IPv4 loopback for local tests, or private IPv4 and shared address space for direct peers. The older edge proxy supports a single sender only.
 - **Client access.** Each role needs an exact peer address, a distinct SHA-256 digest of its bearer token's ASCII bytes and a nonempty list of allowed source IDs. Every role must be listed. Omission does not grant access. A client may check any eligible thread in an allowed source with the correct inputs.
 - **Tool permissions.** Give every role an explicit `toolAccess` list. Only `["verify_observation"]` and `[]` are valid. An empty list also blocks direct calls. The verification endpoint has no signing, administration or execution tools.
 - **Expiry.** Omit `expiresAt` for standing access. To expire selected roles, add a map such as `"expiresAt": {"assistant": 1893456000}` under `mcp`. Each value is a positive Unix timestamp in seconds. The server checks it on every request. Unlisted roles retain standing access.

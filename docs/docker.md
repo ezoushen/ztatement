@@ -37,7 +37,9 @@ docker compose ps receiver
 docker compose logs --tail 50 receiver
 ```
 
-The deployment command uses the installed image and waits for both listeners. A healthy container still needs a fresh signed delivery from a separately operated [source](source.md). Check a [known message and reply](verification.md) from an authorized client. Never place source signing keys or raw client tokens in the receiver directory.
+For [shared HTTPS delivery](receiver.md#shared-https-delivery), the container needs only `tls.ca`, `tls.serverCert` and `tls.serverKey` from this table. With host networking, check that the container user can bind the selected port.
+
+The deployment command uses the installed image and waits for the configured ports. A healthy container still needs a fresh signed delivery from a separately operated [source](source.md). Check a [known message and reply](verification.md) from an authorized client. Never place source signing keys or raw client tokens in the receiver directory.
 
 ## Update or stop
 
