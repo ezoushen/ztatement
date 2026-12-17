@@ -169,6 +169,14 @@ def launch():
         key=tls_file(files["local.key"]),
         ca=tls_file(files["peer.pem"]),
     )
+    if cfg["tls"].get("rotation") is True:
+        require(cfg["tls"]["delivery"] == "https")
+        if role == "source":
+            cfg["tls"]["rotationState"] = str(
+                Path(os.environ["STATE_DIRECTORY"]) / "receiver-pins.json"
+            )
+        else:
+            cfg["tls"]["rotationDirectory"] = "/var/lib/ztatement-renew"
     signer = None
     if role == "source":
         cfg["store"]["digestFeed"] = True

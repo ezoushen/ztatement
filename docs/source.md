@@ -56,3 +56,9 @@ docker compose logs --tail 50 source
 The watcher polls every 15 seconds. Health requires a successful poll within 90 seconds, including acknowledgement of any snapshots due. An empty group list can pass. Send a new test message after activation and [verify it from a client](verification.md). If you see `SOURCE_UNAVAILABLE`, check the socket UID, feed format, TLS identities and receiver reachability.
 
 Use `docker compose stop source` to stop collection. Preserve the `source-state` volume for cursor continuity. Stopping collection does not immediately revoke still-fresh snapshots.
+
+## Automatic receiver pins
+
+For [coordinated renewal](receiver.md#automatic-https-renewal-on-linux), enable `tls.rotation` on the systemd source with the exact initial receiver leaf in `peer.pem` and its SHA-256 in `tls.peer`. Preserve both as the bootstrap binding. The current pinned HTTPS channel authorizes a successor with the same hostname and a later expiry. The source saves at most two leaves in `receiver-pins.json` in its private state directory and acknowledges the offer on a later signed upload. After commit it accepts only the new fingerprint.
+
+Protect this file as trust state and preserve it across upgrades. Losing it falls back to the bootstrap leaf. To recover after a rotation, stop the source, independently verify the current receiver certificate, update the bootstrap pair together and archive stale rotation state before restarting. The source client certificate and observation signing key are unchanged.

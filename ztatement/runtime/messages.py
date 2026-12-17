@@ -25,7 +25,7 @@ class PeerProtocol(H11Protocol):
         }
 
 
-def intake(store, endpoint):
+def intake(store, endpoint, rotation_dir=None):
     sources = {s["peer"]: s for s in store["sources"].values()}
     host = endpoint["hostname"]
     if endpoint["port"] != 443:
@@ -60,7 +60,16 @@ def intake(store, endpoint):
                         accept, target, envelope, now, reject_duplicates=True
                     )
                     target["index"].received(envelope["body"], now)
-            return Response(digest(envelope), media_type="text/plain")
+            headers = {}
+            if rotation_dir:
+                from ztatement.runtime import rotation
+
+                headers = rotation.reply(
+                    rotation_dir,
+                    request.state.source_pin,
+                    request.headers.get(rotation.ACK),
+                )
+            return Response(digest(envelope), media_type="text/plain", headers=headers)
         except Exception:  # noqa: BLE001 - Reject without disclosing signed data or key details.
             return Response(status_code=400)
 

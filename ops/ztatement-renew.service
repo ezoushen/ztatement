@@ -1,0 +1,19 @@
+[Unit]
+Description=Renew ztatement HTTPS certificate and coordinate source pins
+After=network-online.target tailscaled.service ztatement-space.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=ztatement-renew
+StateDirectoryMode=0755
+UMask=0077
+TimeoutStartSec=30min
+TimeoutStopSec=8min
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/space-v1/@REVISION@/ops/renew.py renew
+ExecStopPost=/usr/bin/python3 -IB /opt/ztatement/space-v1/@REVISION@/ops/renew.py recover
+ProtectSystem=strict
+ReadWritePaths=/etc/ztatement-space
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

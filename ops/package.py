@@ -15,6 +15,7 @@ common = [
     "ztatement/source/source_relay.py",
     "ztatement/runtime/space_watcher.py",
     "ztatement/runtime/delivery.py",
+    "ztatement/runtime/rotation.py",
     "ztatement/runtime/watcher_runtime.py",
     "ops/site.json",
 ]
@@ -37,6 +38,9 @@ specific = {
         "ztatement/runtime/edge_runtime.py",
         "ztatement/runtime/messages.py",
         "ops/direct_ingress.py",
+        "ops/renew.py",
+        "ops/ztatement-renew.service",
+        "ops/ztatement-renew.timer",
         "ztatement/mcp/central.py",
         "ztatement/mcp/t3_verify.py",
         "ztatement/mcp/project_verify.py",

@@ -276,7 +276,11 @@ async def receiver(cfg):
         from ztatement.runtime.messages import PeerProtocol, intake
 
         app.router.redirect_slashes = False
-        app.add_route("/messages", intake(store, endpoint), methods=["POST"])
+        app.add_route(
+            "/messages",
+            intake(store, endpoint, tls.get("rotationDirectory")),
+            methods=["POST"],
+        )
     server = uvicorn.Server(
         uvicorn.Config(
             app,

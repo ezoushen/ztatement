@@ -161,18 +161,29 @@ def post_snapshot(config, data, expected):
     context = tls(config, False)
     # The operator may supply just the pinned HTTPS leaf as the trust anchor.
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    headers = {"Content-Type": "application/json"}
+    pins = [config["peer"]]
+    if "rotationState" in config:
+        from ztatement.runtime import rotation
+
+        state, pins = rotation.load(config, context)
+        if "ack" in state:
+            headers[rotation.ACK] = state["ack"]
     connection = HTTPSConnection(
         config["host"], config["port"], context=context, timeout=20
     )
     with closing(connection):
         connection.connect()
         cert = connection.sock.getpeercert(binary_form=True)
-        require(sha256(cert).hexdigest() == config["peer"])
-        connection.request(
-            "POST", "/messages", data, {"Content-Type": "application/json"}
-        )
+        connected = sha256(cert).hexdigest()
+        require(connected in pins)
+        connection.request("POST", "/messages", data, headers)
         with connection.getresponse() as response:
             require(response.status == 200 and response.read(65) == expected)
+            if "rotationState" in config:
+                rotation.receive(
+                    config, state, pins, connected, response.getheader(rotation.OFFER)
+                )
 
 
 async def send(config, envelope):

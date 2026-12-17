@@ -90,3 +90,24 @@ The optional [Linux launcher](../ops/launch.py) checks a matching release `revis
 2. Check matching and incorrect inputs per source. Verify denial for missing or unauthorized sources. Confirm that removing a receipt affects only its source.
 3. After restart, require fresh signed deliveries. Removing a source from both the registry and role lists and restarting removes its lookup path. Remove its certificate from the bundle too. Stored rows still follow expiry cleanup.
 4. To revert, restore the previous binding, matching certificate bundle, release and client contract together. Preserve replica state and replay protection. Never reuse an old collector identity for an unrelated source.
+
+## Automatic HTTPS renewal on Linux
+
+This optional systemd deployment uses Tailscale file certificates and the shared HTTPS listener. Set `tls.rotation` to `true` on the receiver and [every source](source.md#automatic-receiver-pins) and restart them first. Keep the current certificate chain and key at `/etc/ztatement-space/<hostname>.crt` and `.key`, referenced by the receiver's systemd `OpenFile` directives. The coordinator expects the standard dynamic-user state directory, the ingress unit, OpenSSL, a system trust store and a Tailscale CLI supporting `cert --min-validity`.
+
+From the installed receiver release directory, as root, install the units and check the current certificate. Run rehearsal while the timer is stopped and no rollover is pending.
+
+```sh
+sed "s/@REVISION@/$(cat REVISION)/g" ops/ztatement-renew.service > /etc/systemd/system/ztatement-renew.service
+install -m 0644 ops/ztatement-renew.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl start ztatement-renew.service
+python3 -IB ops/renew.py rehearse
+systemctl enable --now ztatement-renew.timer
+```
+
+The first start can renew a certificate inside the 30-day window. Rehearsal uses the current leaf to check authenticated delivery and acknowledgements. Refresh the unit path on release upgrades.
+
+The timer checks daily and after boot. Inside the window, the coordinator requests at least 31 days of validity, verifies the chain, hostname and key, and offers the public leaf on accepted uploads. All configured sources must acknowledge each phase within 270 seconds. Expect a short receiver restart. The coordinator checks the served certificate, MCP authentication challenge, ingress and fresh signed delivery before committing. No private key moves between hosts.
+
+Before commit, failure restores the old pair and cancels the staged pin. After commit begins, recovery retries completion because some sources may already have dropped the previous leaf. Preserve `/etc/ztatement-space/renew-pending` during recovery. Check `journalctl -u ztatement-renew.service` and the system error log for failures. Connect failed-unit notifications to your monitoring system. Restore connectivity and start the service again to retry. If the active certificate has expired, re-establish trust manually with a verified leaf.
