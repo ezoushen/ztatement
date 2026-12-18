@@ -109,6 +109,17 @@ The units check `MANIFEST` before they start, except the per-connection signer: 
 
 Not packaged: the card provider's host process (row 1). `adapters/rakazo/rakazo_provider.mjs` is in the `card-source` bundle, but there is no launcher for it on the Rakazo host. How it gets read access to the scoped thread is not designed either. It needs the same kind of owner-approved grant that the Space origin has.
 
+### Host facts
+
+`ops/checks/card_facts.sh authorizer|rakazo` prints, read-only and as root, the facts the open choices depend on:
+- the OS, the systemd version and the Python versions;
+- the tailnet name and address, and the listening ports;
+- existing ztatement units, and whether the card users and paths are free;
+- on the authorizer host, the receiver's certificates and the receiver guard's rules;
+- on the Rakazo host, whether each container sets `MCP_ALLOW_PRIVATE_ENDPOINT`.
+
+It prints no secret. Keys are only stat'ed, certificates show their public fields, and container environments show only that one variable.
+
 ### Staging
 
 `stage_card(role, revision, sha256, archive, configs)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
@@ -148,7 +159,7 @@ It does not reload systemd and does not enable or start a unit. It creates no ke
 | 8 | Signer ledger | authorizer host | created empty at install; the signer refuses a missing ledger | `/var/lib/ztatement-card-signer/ledger.db`, 0600, without the `single_statement` index |
 | 9 | Signer socket | authorizer host | `ztatement-card-signer.socket` | `/run/ztatement-card-signer/sign.sock`, 0660, owner root, group `ztatement-authorizer` |
 | 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience`, `signer` (6), `source` (2) |
-| 11 | Authorizer TLS certificate and key | authorizer host | the host's existing certificate path | publicly trusted; the key must be readable by `ztatement-authorizer` |
+| 11 | Authorizer TLS certificate and key | authorizer host | the receiver's Tailscale certificate (`/etc/ztatement-space/<name>.crt` and `.key`) | publicly trusted. The key must reach `ztatement-authorizer`. `ztatement-renew` restarts only the receiver after a renewal, so the authorizer needs its own restart. |
 | 12 | `zloop` and `zozo` bearer tokens | authorizer host | generated on the host: 32 random bytes each, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop token is copied to the zloop host's `token_file` (0600). The owner enters the zozo token in Rakazo (owner step 2). |
 | 13 | Authorizer state | authorizer host | created by the service | SQLite in `/var/lib/ztatement-card-authorizer`, 0700 |
 | 14 | Webhook key file | authorizer host | **the owner** reveals it in Rakazo; written on the host | `/etc/ztatement-card/rakazo-webhook.key`, regular file, 0600, `ztatement-authorizer` |
@@ -163,7 +174,7 @@ Split by who can do it. Every step needs the components above to be running firs
 2. **Add the MCP server.** Integrations → Manage MCP servers → Add server:
    - type: HTTP
    - name: `ztatement-authorizer`. Note the slug Rakazo derives from it; tool names become `mcp__<slug>__card` and `mcp__<slug>__submit`.
-   - Server URL: `https://<authorizer host>:<port>/mcp`
+   - Server URL: `https://<authorizer host>:<port>/mcp`. Rakazo resolves the name and refuses a private or tailnet address (100.64.0.0/10) unless `MCP_ALLOW_PRIVATE_ENDPOINT=true` is set on its API and worker.
    - Advanced: header name `Authorization`, value `Bearer <zozo token>`
    - Bots: untick All bots, tick only the card bot
 3. **Allow only the two tools.** Call `mcp.assignments.list({botId})`. Then call `mcp.assignments.replace({botId, assignments})`, giving every listed assignment unchanged except the new server's entry: `{"serverId": "<new server id>", "allowAllTools": false, "allowedTools": ["card", "submit"]}`.
