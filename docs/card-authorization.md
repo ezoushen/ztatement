@@ -92,26 +92,44 @@ Status: not performed. The agent has no read-only path to the real Rakazo instan
 
 ## Deployment inventory (not deployed)
 
-Packaging for these pieces is not written yet (no `ops/package.py` role, no systemd units). Nothing below exists on any host. Every key and token is generated on the host that uses it and stays there. None goes into a chat, a repository or a ticket.
+Two hosts. The Rakazo host runs Rakazo's database, the card provider and the card source. The authorizer host runs the authorizer, the signer and the status relay. Rakazo reaches the authorizer through the authorizer host's existing HTTPS entry, with a publicly trusted certificate. Nothing below exists on any host yet. Every key and token is generated on the host that uses it and stays there. None goes into a chat, a repository or a ticket.
+
+### Packaging
+
+`ops/package.py` builds two bundles from a committed revision. Each holds its files, the unit templates with the revision filled in, `REVISION`, `ROLE`, `vendor/` and a `MANIFEST` of SHA-256 sums. Every unit runs `/usr/bin/python3 -IB /opt/ztatement/card-v1/<revision>/ops/card_launch.py <program> <config>`. The launcher puts the release and its `vendor/` first on the path, so nothing outside the release is imported.
+
+| Bundle | Host | Python, dependencies | Unit | User, group | Command | Config |
+|---|---|---|---|---|---|---|
+| `card-source` | Rakazo host | 3.12, `ops/source312.txt` | `ztatement-card-source.service` | `ztatement-card-source` | `relay source` | `/etc/ztatement-card/source.json` |
+| `card-authorizer` | authorizer host | 3.13, `uv.lock` | `ztatement-card-authorizer.service` | `ztatement-authorizer` | `authorizer` | `/etc/ztatement-card/authorizer.json` |
+| | | | `ztatement-card-signer.socket` + `ztatement-card-signer@.service` | `ztatement-signer`; socket group `ztatement-authorizer` | `signer`, one process per connection | `/etc/ztatement-card/signer.json` |
+| | | | `ztatement-card-current.service` | `ztatement-relay`, group `ztatement-signer` | `relay current` | `/etc/ztatement-card/current.json` |
+
+The units check `MANIFEST` before they start, except the per-connection signer: its release is the one the authorizer already checked. All units have an empty capability set, a read-only system, private `/tmp` and devices, and no core dumps. The signer may open only Unix sockets. The authorizer reaches the verifier through the same launcher.
+
+Not packaged:
+- The card provider's host process (row 1). `adapters/rakazo/rakazo_provider.mjs` is in the `card-source` bundle, but there is no launcher for it on the Rakazo host. How it gets read access to the scoped thread is not designed either. It needs the same kind of owner-approved grant that the Space origin has.
+- Staging. `ops/stage.py` installs only the `source` and `receiver` roles.
+- Users, groups, config files and the signer's empty ledger. These are created at install time.
+
+### Items
 
 | # | Item | Where | Made by | Form |
 |---|---|---|---|---|
 | 1 | Card provider: the Node host process with Rakazo's database client | Rakazo host | operator, after the owner approves reading Rakazo rows | a read-only database role for the scoped thread; the process reads the owner's replies to the bot by design |
-| 2 | Source key (Ed25519) | source host | generated on the host | 32-byte file, 0600, source service user; public hex → pins `source` |
-| 3 | Source index | source host | created by the reader | absolute SQLite path in the reader's state directory |
-| 4 | Relay mTLS identities, source side and authorizer side | both ends | generated on each host (as `ops/provision.py` does for the Space relay) | EC P-256 certificate and key per side, 0600; each side pins the other's SHA-256 fingerprint |
-| 5 | Status relay socket (`current`) | signer host | systemd socket | Unix socket, 0600, signer and relay users only |
-| 6 | Signer key (Ed25519) | signer host | generated on the host | 32-byte file, 0600, signer user; public hex → pins `signer` |
+| 2 | Source key (Ed25519) | Rakazo host | generated on the host | 32-byte file, 0600, `ztatement-card-source`; public hex → pins `source` |
+| 3 | Source index | Rakazo host | created by the reader | SQLite in `/var/lib/ztatement-card-source` |
+| 4 | Relay mTLS identities: one for the source, and one client identity on the authorizer host | both hosts | generated on each host (as `ops/provision.py` does for the Space relay) | EC P-256 certificate and key, 0600; each side pins the other's SHA-256 fingerprint. The source pins a single peer, so the authorizer and the status relay share the client identity: one copy for each user. |
+| 5 | Status relay socket (`current`) | authorizer host | the relay, in `/run/ztatement-card-current` (0750) | Unix socket, 0660, owner `ztatement-relay`, group `ztatement-signer` |
+| 6 | Signer key (Ed25519) | authorizer host | generated on the host | 32-byte file, 0600, `ztatement-signer`; public hex → pins `signer` |
 | 7 | Owner revocation key (public) | signer config `owner` | **the owner** | the owner's own Ed25519 key. Its private half never leaves the owner. This is first trust and cannot be generated for the owner. |
-| 8 | Signer ledger | signer host | created by the signer | SQLite, 0600, without the `single_statement` index |
-| 9 | Signer socket | signer host | systemd socket, one `ct_signer.py` per connection | Unix socket, 0600, authorizer user only |
+| 8 | Signer ledger | authorizer host | created empty at install; the signer refuses a missing ledger | `/var/lib/ztatement-card-signer/ledger.db`, 0600, without the `single_statement` index |
+| 9 | Signer socket | authorizer host | `ztatement-card-signer.socket` | `/run/ztatement-card-signer/sign.sock`, 0660, owner root, group `ztatement-authorizer` |
 | 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience`, `signer` (6), `source` (2) |
-| 11 | Authorizer TLS certificate and key | authorizer host | the existing renewal path, or generated on the host | Rakazo's MCP client must trust it. Whether it accepts a private CA is unverified, so plan for a publicly trusted certificate. |
+| 11 | Authorizer TLS certificate and key | authorizer host | the host's existing certificate path | publicly trusted; the key must be readable by `ztatement-authorizer` |
 | 12 | `zloop` and `zozo` bearer tokens | authorizer host | generated on the host: 32 random bytes each, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop token is copied to the zloop host's `token_file` (0600). The owner enters the zozo token in Rakazo (owner step 2). |
-| 13 | Authorizer state | authorizer host | created by the service | SQLite in the unit's `StateDirectory`, 0700 |
-| 14 | Webhook key file | authorizer host | **the owner** reveals it in Rakazo; written on the host | `/etc/ztatement-authorizer/rakazo-webhook.key`, regular file, 0600, authorizer user |
-
-Before packaging can be written, the topology needs confirming: which host runs Rakazo's database and the card provider, which runs the signer, and how Rakazo reaches the authorizer's URL.
+| 13 | Authorizer state | authorizer host | created by the service | SQLite in `/var/lib/ztatement-card-authorizer`, 0700 |
+| 14 | Webhook key file | authorizer host | **the owner** reveals it in Rakazo; written on the host | `/etc/ztatement-card/rakazo-webhook.key`, regular file, 0600, `ztatement-authorizer` |
 
 ## Rakazo setup (not done)
 
@@ -161,7 +179,8 @@ ZoZo cannot add MCP servers, restrict assignments, add Allow rules or reveal the
   - each relay failing
 - It then runs the production chain: webhook over HTTPS, mTLS relay, socket-activated signer, verifier subprocess and HTTPS roles with their error codes.
 - `tests/rakazo/provider_card_test.mjs` drives the Node provider through the Python reader. It covers the lookup by digest and window, the first-reply rule, duplicate cards and the 200-row limit.
-- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix or the provider test.
+- `tests/ops/card_package_test.py` builds both bundles from a disposable repository. It checks the manifest and the unit commands, imports every program from the bundle alone, and starts the verifier with the base interpreter and only the bundle's `vendor/`.
+- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test or the packaging test.
 
 ## Limits
 

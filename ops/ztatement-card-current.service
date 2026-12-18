@@ -1,0 +1,33 @@
+# Authorizer host: relays the signer's status queries to the card source over mTLS. Its socket is group
+# ztatement-signer, 0660, so only the signer can ask.
+[Unit]
+Description=ztatement card status relay
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/ztatement-card/current.json
+
+[Service]
+Type=simple
+User=ztatement-relay
+Group=ztatement-signer
+RuntimeDirectory=ztatement-card-current
+RuntimeDirectoryMode=0750
+UMask=0077
+WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
+ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_launch.py relay current /etc/ztatement-card/current.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

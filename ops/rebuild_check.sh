@@ -5,8 +5,8 @@ stage=$(mktemp -d /tmp/ztatement-rebuild.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 uv export --offline --locked --no-dev --no-emit-project --format requirements-txt \
     -o "$stage/lock.txt" >/dev/null
-for role in source receiver; do
-    if [[ $role == source ]]; then
+for role in source receiver card-source card-authorizer; do
+    if [[ $role == source || $role == card-source ]]; then
         version=3.12
         lock=ops/source312.txt
     else

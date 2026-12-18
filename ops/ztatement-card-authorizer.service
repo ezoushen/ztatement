@@ -1,0 +1,33 @@
+# Authorizer host: the card authorizer's HTTPS MCP edge. Reads /etc/ztatement-card/authorizer.json, the verifier
+# pins, its TLS and relay identities and the webhook key, all owned by ztatement-authorizer and 0600.
+[Unit]
+Description=ztatement card authorizer
+Wants=network-online.target
+After=network-online.target ztatement-card-signer.socket ztatement-card-current.service
+ConditionPathExists=/etc/ztatement-card/authorizer.json
+
+[Service]
+Type=simple
+User=ztatement-authorizer
+Group=ztatement-authorizer
+StateDirectory=ztatement-card-authorizer
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
+ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_launch.py authorizer /etc/ztatement-card/authorizer.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -36,7 +36,8 @@ from ztatement.mcp.project_verify import project_pins
 from ztatement.source.source_relay import exchange
 from ztatement.statements import require
 
-VERIFIER = Path(__file__).resolve().parents[1] / "mcp/project_verify.py"
+# The verifier runs through the launcher so that a release also finds its vendored dependencies.
+LAUNCH = Path(__file__).resolve().parents[2] / "ops/card_launch.py"
 TEXT = {"type": "string", "minLength": 1, "maxLength": 256}
 TARGET = {"type": ["string", "object", "null"]}
 REQUEST = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
@@ -114,7 +115,8 @@ class Chain:
     @asynccontextmanager
     async def verifier(self):
         params = StdioServerParameters(
-            command=sys.executable, args=["-IB", str(VERIFIER), str(self.pins)]
+            command=sys.executable,
+            args=["-IB", str(LAUNCH), "verifier", str(self.pins)],
         )
         async with (
             stdio_client(params) as (read, write),

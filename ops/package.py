@@ -49,16 +49,78 @@ specific = {
         "uv.lock",
     ],
 }
+# Card authorization: the source on the Rakazo host, and the authorizer with its signer and status
+# relay on the authorizer host. Each unit template is shipped at the bundle root.
+card = {
+    "card-source": [
+        "ztatement/__init__.py",
+        "ztatement/source/__init__.py",
+        "ztatement/statements.py",
+        "ztatement/source/source_relay.py",
+        "ztatement/source/source_reader.py",
+        "ztatement/source/committed_source.py",
+        "ztatement/source/source_adapter.py",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "ops/card_launch.py",
+        "ops/source312.txt",
+    ],
+    "card-authorizer": [
+        "ztatement/__init__.py",
+        "ztatement/authorizer/__init__.py",
+        "ztatement/mcp/__init__.py",
+        "ztatement/approval/__init__.py",
+        "ztatement/source/__init__.py",
+        "ztatement/statements.py",
+        "ztatement/authorizer/server.py",
+        "ztatement/authorizer/service.py",
+        "ztatement/mcp/central.py",
+        "ztatement/mcp/t3_verify.py",
+        "ztatement/mcp/project_verify.py",
+        "ztatement/mcp/signer_mcp.py",
+        "ztatement/approval/acceptance.py",
+        "ztatement/approval/ct_signer.py",
+        "ztatement/source/source_relay.py",
+        "ztatement/source/source_adapter.py",
+        "ops/card_launch.py",
+        "pyproject.toml",
+        "uv.lock",
+    ],
+}
+card_units = {
+    "card-source": ["ops/ztatement-card-source.service"],
+    "card-authorizer": [
+        "ops/ztatement-card-authorizer.service",
+        "ops/ztatement-card-signer.socket",
+        "ops/ztatement-card-signer@.service",
+        "ops/ztatement-card-current.service",
+    ],
+}
+
+
+def tracked(revision, names):
+    files = {}
+    for name in names:
+        files[name] = subprocess.check_output(["git", "show", revision + ":" + name])
+        assert files[name] == Path(name).read_bytes()
+    return files
+
+
+def card_bundle(role, revision, vendor):
+    files = tracked(revision, card[role] + card_units[role])
+    for name in card_units[role]:
+        unit = files.pop(name).decode().replace("@REVISION@", revision)
+        files[Path(name).name] = unit.encode()
+    return finish(files, role, revision, vendor)
 
 
 def bundle(role, revision, vendor, *, site=None):
-    files = {}
-    for name in common + specific[role]:
-        files[name] = subprocess.check_output(["git", "show", revision + ":" + name])
-        assert files[name] == Path(name).read_bytes()
-    for path in ("ops/launch.py", "ops/ztatement-space.service"):
-        files[path] = subprocess.check_output(["git", "show", revision + ":" + path])
-        assert files[path] == Path(path).read_bytes()
+    if role in card:
+        assert site is None
+        return card_bundle(role, revision, vendor)
+    files = tracked(
+        revision,
+        common + specific[role] + ["ops/launch.py", "ops/ztatement-space.service"],
+    )
     if site is not None:
         # Bind the operator-reviewed, public site profile into this release manifest.
         import json
@@ -82,6 +144,10 @@ def bundle(role, revision, vendor, *, site=None):
         .replace("@SOURCE@", directive)
     )
     files["ztatement-space.service"] = unit.encode()
+    return finish(files, role, revision, vendor)
+
+
+def finish(files, role, revision, vendor):
     files["REVISION"] = (revision + "\n").encode()
     files["ROLE"] = (role + "\n").encode()
     for path in sorted(vendor.rglob("*")):

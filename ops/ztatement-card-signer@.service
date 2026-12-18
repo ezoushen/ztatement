@@ -1,0 +1,29 @@
+# Authorizer host: serves one signer connection. The release was verified when the authorizer started, so the
+# per-connection start skips the manifest check. Ledger: /var/lib/ztatement-card-signer/ledger.db.
+[Unit]
+Description=ztatement card signer (one connection)
+ConditionPathExists=/etc/ztatement-card/signer.json
+
+[Service]
+Type=simple
+User=ztatement-signer
+Group=ztatement-signer
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=ztatement-card-signer
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_launch.py signer /etc/ztatement-card/signer.json
+RuntimeMaxSec=30
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX

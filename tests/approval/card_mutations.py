@@ -1,8 +1,8 @@
 """Mutation check for the card authorization rules: each mutant must make its test fail.
 
 Run from the checkout with `.venv/bin/python -IB tests/approval/card_mutations.py`. It mutates a
-temporary copy of the working tree, never the checkout. Not part of tests/check.sh (about 25 seconds).
-Mutants run tests/approval/authorizer_test.py unless they name the Node provider test.
+temporary copy of the working tree, never the checkout. Not part of tests/check.sh (about 45 seconds).
+Mutants run tests/approval/authorizer_test.py unless they name another test.
 """
 
 import shutil
@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 here = Path(__file__).resolve().parents[2]
 SERVICE = "ztatement/authorizer/service.py"
 NODE = ["node", "tests/rakazo/provider_card_test.mjs"]
+PACKAGE = [sys.executable, "-IB", "tests/ops/card_package_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -219,6 +220,30 @@ MUTANTS = [
         'if (candidates.length > LOOKUP_LIMIT) throw new Error("Too many bot messages");',
         "",
         NODE,
+    ),
+    (
+        "the verifier starts through the release launcher",
+        "ztatement/authorizer/server.py",
+        'args=["-IB", str(LAUNCH), "verifier", str(self.pins)],',
+        (
+            'args=["-IB", str(LAUNCH.parents[1] / "ztatement/mcp/project_verify.py"),'
+            " str(self.pins)],"
+        ),
+        PACKAGE,
+    ),
+    (
+        "the authorizer bundle carries every module it imports",
+        "ops/package.py",
+        '        "ztatement/mcp/signer_mcp.py",\n',
+        "",
+        PACKAGE,
+    ),
+    (
+        "each card unit starts its own program",
+        "ops/ztatement-card-current.service",
+        "card_launch.py relay current",
+        "card_launch.py signer current",
+        PACKAGE,
     ),
 ]
 
