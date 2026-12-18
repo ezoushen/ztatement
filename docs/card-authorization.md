@@ -107,7 +107,7 @@ Two hosts. The Rakazo host runs Rakazo's database, the card provider and the car
 
 The units check `MANIFEST` before they start, except the per-connection signer: its release is the one the authorizer already checked. All units have an empty capability set, a read-only system, private `/tmp` and devices, and no core dumps. The signer may open only Unix sockets. The authorizer reaches the verifier through the same launcher.
 
-Not packaged: the card provider's host process (row 1). See [Card provider launcher](#card-provider-launcher-not-written).
+Not packaged: the card provider's host process (row 1). See [Card provider launcher](#card-provider-launcher).
 
 ### Deployment decisions
 
@@ -118,36 +118,25 @@ Not packaged: the card provider's host process (row 1). See [Card provider launc
 - **mTLS.** There is one client identity on the authorizer host, with a 0600 copy each for `ztatement-authorizer` and `ztatement-relay`. Giving each its own identity would need a source that accepts two peers.
 - **Python.** The authorizer host has 3.13 and the Rakazo host 3.12, as the bundles expect. `card_facts.sh` checked both.
 
-### Card provider launcher (not written)
+### Card provider launcher
 
-The provider must run in Rakazo's trust domain, as the Space origin does (`ops/origin.mjs`):
+The provider runs in Rakazo's trust domain, as the Space origin does (`ops/origin.mjs`):
 - Rakazo's database client from its image;
-- a restricted reader role, with row security through `runAsTenant`;
-- message content decrypted with a delegated Space key.
+- a dedicated reader login with row security through `runAsTenant`;
+- message content decrypted with a delegated Space key under a grant whose purpose is `card-authorization`.
 
-Its `authorize(tx, target, mode)` must return three values:
-- `authorized`: the grant is valid and the target is in scope;
-- `historyComplete`: the thread has no retention or deletion gap;
-- `apiGrants`: the active API delegations.
+Written:
+- `adapters/rakazo/card_origin.mjs` and the entrypoint `ops/card_origin.mjs`.
+- The origin binds the bot's direct thread once, then serves the provider on a private socket.
+- Its `authorize` accepts only that bot and thread. It runs the same read-only, row-secured check as the Space origin (`permittedRead`) and returns no API delegations, so a reply sent through the API never counts.
+- `authority()` reads a grant only under the purpose it is given. A card grant never has a direct-message start.
 
-The provider already checks the event range and the API delegation of each record.
+The card provider uses its own reader login, `ztatement_card_reader`, because the Space origin's supervisor drops and recreates `ztatement_reader` on every cycle.
 
-The launcher waits on the owner's decision about the grant:
-- reuse the Space origin's `group-observation` grant and reader role. This needs no new verification, but the grant's stated purpose then also covers card reads.
-- issue a new grant with its own purpose, for example `card-authorization`, after the owner's account verification. The issuing flow must then accept that purpose.
-
-Either way, the provider keeps the scope check: one bot and one direct thread.
-
-### Host facts
-
-`ops/checks/card_facts.sh authorizer|rakazo` prints, read-only and as root, the facts the open choices depend on:
-- the OS, the systemd version and the Python versions;
-- the tailnet name and address, and the listening ports;
-- existing ztatement units, and whether the card users and paths are free;
-- on the authorizer host, the receiver's certificates and the receiver guard's rules;
-- on the Rakazo host, whether each container sets `MCP_ALLOW_PRIVATE_ENDPOINT`.
-
-It prints no secret. Keys are only stat'ed, certificates show their public fields, and container environments show only that one variable.
+Not written yet:
+- issuing a `card-authorization` grant. `ops/site_issue.mjs` and `ops/site_console.py` fix the purpose to `group-observation` and the reader to `ztatement_reader`, and the console pins the issuer program's digest.
+- a card supervisor and units, like `ops/standing_origin.py` and `ops/standing_units.py`. They would run the container, rotate the reader login and pass the login and the delegated key on stdin.
+- packaging: adding the origin files and the reviewed site profile to the `card-source` bundle.
 
 ### Staging
 

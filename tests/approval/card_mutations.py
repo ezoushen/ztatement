@@ -18,6 +18,7 @@ PACKAGE = [sys.executable, "-IB", "tests/ops/card_package_test.py"]
 STAGE = [sys.executable, "-IB", "tests/ops/card_stage_test.py"]
 INGRESS = [sys.executable, "-IB", "tests/ops/direct_ingress_test.py"]
 RENEW = [sys.executable, "-IB", "tests/ops/renew_restart_test.py"]
+ORIGIN = ["node", "tests/rakazo/card_origin_test.mjs"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -296,6 +297,20 @@ MUTANTS = [
         '"try-restart",',
         '"is-active",',
         RENEW,
+    ),
+    (
+        "a grant is read only under its own purpose",
+        "adapters/rakazo/group_origin.mjs",
+        "assert(grant.purpose === purpose && grant.audience === audience);",
+        "assert(grant.audience === audience);",
+        ORIGIN,
+    ),
+    (
+        "card reads authorize only the bound bot thread",
+        "adapters/rakazo/card_origin.mjs",
+        "        target.bot === scope.bot &&\n",
+        "",
+        ORIGIN,
     ),
 ]
 

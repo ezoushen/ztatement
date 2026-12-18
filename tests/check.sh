@@ -14,7 +14,7 @@ for test in tests/runtime/*_test.py tests/ops/*_test.py tests/approval/*_test.py
     echo "$test"
     .venv/bin/python -IB "$test"
 done
-for test in tests/rakazo/group_*_test.mjs tests/rakazo/provider_test.mjs tests/rakazo/provider_card_test.mjs \
+for test in tests/rakazo/group_*_test.mjs tests/rakazo/card_origin_test.mjs tests/rakazo/provider_test.mjs tests/rakazo/provider_card_test.mjs \
             tests/ops/*_test.mjs; do
     echo "$test"
     node "$test"
