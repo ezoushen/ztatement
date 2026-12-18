@@ -1,4 +1,5 @@
 // Host side only. The client must enforce read-only access, row scope and content decoding.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
 import { lstatSync } from "node:fs";
@@ -186,6 +187,9 @@ export function createProvider(pins, client, authorize) {
 }
 
 function serve(respond) {
+  // Socket callbacks run outside the tenant context the provider was started in. Rakazo's pool
+  // applies the settings of the context that checks the connection out, so bind it here.
+  const handle = AsyncLocalStorage.bind(respond);
   return (socket) => {
     const timer = setTimeout(() => socket.destroy(), 1450);
     socket.on("close", () => clearTimeout(timer));
@@ -198,7 +202,7 @@ function serve(respond) {
       if (!input.includes("\n")) return;
       socket.pause();
       try {
-        const result = await respond(JSON.parse(input));
+        const result = await handle(JSON.parse(input));
         socket.end(JSON.stringify(result) + "\n");
       } catch {
         socket.destroy();
@@ -364,7 +368,9 @@ export async function startProvider(path, scope, client, authorize, create = cre
   ) {
     throw new Error("Private runtime directory and umask required");
   }
-  const server = createServer(create(scope, client, authorize));
+  // Capture the tenant context at listen time; connection callbacks run later.
+  const open = AsyncLocalStorage.bind(() => create(scope, client, authorize));
+  const server = createServer((socket) => open()(socket));
   server.maxConnections = 2;
   server.listen(path);
   await once(server, "listening");

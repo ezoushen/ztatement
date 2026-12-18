@@ -1,5 +1,6 @@
 // The card origin: a card-authorization grant, the scope its reads accept, and its wiring.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,6 +78,7 @@ try {
   console.log("PASS reads authorize only the bound bot thread, read-only and row-secured, with no API delegations");
 
   const events = [];
+  const tenantContext = new AsyncLocalStorage();
   class LocalKeyProvider {
     async unwrap() {}
   }
@@ -88,6 +90,8 @@ try {
         prisma: {
           $transaction: async (use, options) => {
             events.push(["transaction", options.isolationLevel]);
+            // Rakazo's pool applies the tenant settings of the context that checks the connection out.
+            events.push(["transaction-context", tenantContext.getStore()]);
             return use(transaction(events));
           },
           $disconnect: async () => events.push(["disconnect"]),
@@ -97,7 +101,7 @@ try {
     },
     runAsTenant: async (tenant, use) => {
       events.push(["tenant", tenant]);
-      return use();
+      return tenantContext.run(tenant, use);
     },
   };
   const run = join(dir, "run");
@@ -113,15 +117,30 @@ try {
     await assert.rejects(start({ connection: connection + "?sslmode=disable" }));
     assert.deepEqual(events, []);
     const stop = await start();
-    assert.deepEqual(events.slice(0, 4), [
+    assert.deepEqual(events.slice(0, 5), [
       ["createDb", connection, "ztatement-card-origin", true],
       ["tenant", { spaceId: "s", userId: "u" }],
       ["transaction", "RepeatableRead"],
+      ["transaction-context", { spaceId: "s", userId: "u" }],
       "SET TRANSACTION READ ONLY",
     ]);
     const client = connect(socket);
+    client.on("error", () => undefined);
     await once(client, "connect");
-    client.end();
+    client.write(
+      JSON.stringify({
+        challenge: "c".repeat(64),
+        mode: "lookup",
+        scope: { space: "s", group: null, bot: "b", subject: "u", thread: "t" },
+        locator: { digest: "d".repeat(64), after: now - 10, before: now + 50 },
+      }) + "\n",
+    );
+    await once(client, "close");
+    // A read over the socket runs its transaction in the tenant context the origin started in.
+    assert.deepEqual(
+      events.filter((event) => event[0] === "transaction-context").at(-1),
+      ["transaction-context", { spaceId: "s", userId: "u" }],
+    );
     await stop();
     assert.deepEqual(events.slice(-2), [["disconnect"], ["pool end"]]);
     console.log("PASS the origin binds the thread under the same checks, serves the private socket and stops cleanly");
