@@ -193,6 +193,8 @@ def check(role, revision, archive, base, profile, name):
         assert json.loads(files["ops/site.json"]) == profile
     else:
         assert "ops/site.json" not in files
+    # The authorizer's unit opens and closes the host guard with this program, as root.
+    assert ("ops/card_guard.py" in files) == (role == "card-authorizer")
     folder = base / name
     for path, data in files.items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
