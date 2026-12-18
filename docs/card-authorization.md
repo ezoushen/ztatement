@@ -107,7 +107,36 @@ Two hosts. The Rakazo host runs Rakazo's database, the card provider and the car
 
 The units check `MANIFEST` before they start, except the per-connection signer: its release is the one the authorizer already checked. All units have an empty capability set, a read-only system, private `/tmp` and devices, and no core dumps. The signer may open only Unix sockets. The authorizer reaches the verifier through the same launcher.
 
-Not packaged: the card provider's host process (row 1). `adapters/rakazo/rakazo_provider.mjs` is in the `card-source` bundle, but there is no launcher for it on the Rakazo host. How it gets read access to the scoped thread is not designed either. It needs the same kind of owner-approved grant that the Space origin has.
+Not packaged: the card provider's host process (row 1). See [Card provider launcher](#card-provider-launcher-not-written).
+
+### Deployment decisions
+
+- **Address.** The authorizer listens on port 8447 at the authorizer host's tailnet address. Its `host` is `<authorizer host tailnet name>:8447`. The receiver keeps its own port.
+- **Rakazo.** `MCP_ALLOW_PRIVATE_ENDPOINT=true` must be set on Rakazo's API and worker, or Rakazo refuses the tailnet URL. The setting lifts the private-address refusal for every MCP server of that Rakazo instance.
+- **Receiver guard.** `"card": true` in the ingress config adds port 8447 for the project host (zloop) and the source host (Rakazo). The guard opens its rules for one receiver run. While it is in use, the authorizer is reachable only while the receiver runs. Without it, reachability rests on the tailnet's access rules.
+- **TLS.** The authorizer uses the receiver's Tailscale pair. Staging links the pair as `/etc/ztatement-card/tls.crt` and `tls.key`. The unit's `LoadCredential=` gives the service a private copy under `/run/credentials/ztatement-card-authorizer.service/`, which `authorizer.json` names, so the key stays root-only on disk. A renewal restarts the authorizer after the receiver, if it runs.
+- **mTLS.** There is one client identity on the authorizer host, with a 0600 copy each for `ztatement-authorizer` and `ztatement-relay`. Giving each its own identity would need a source that accepts two peers.
+- **Python.** The authorizer host has 3.13 and the Rakazo host 3.12, as the bundles expect. `card_facts.sh` checked both.
+
+### Card provider launcher (not written)
+
+The provider must run in Rakazo's trust domain, as the Space origin does (`ops/origin.mjs`):
+- Rakazo's database client from its image;
+- a restricted reader role, with row security through `runAsTenant`;
+- message content decrypted with a delegated Space key.
+
+Its `authorize(tx, target, mode)` must return three values:
+- `authorized`: the grant is valid and the target is in scope;
+- `historyComplete`: the thread has no retention or deletion gap;
+- `apiGrants`: the active API delegations.
+
+The provider already checks the event range and the API delegation of each record.
+
+The launcher waits on the owner's decision about the grant:
+- reuse the Space origin's `group-observation` grant and reader role. This needs no new verification, but the grant's stated purpose then also covers card reads.
+- issue a new grant with its own purpose, for example `card-authorization`, after the owner's account verification. The issuing flow must then accept that purpose.
+
+Either way, the provider keeps the scope check: one bot and one direct thread.
 
 ### Host facts
 
@@ -122,14 +151,16 @@ It prints no secret. Keys are only stat'ed, certificates show their public field
 
 ### Staging
 
-`stage_card(role, revision, sha256, archive, configs)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
+`stage_card(role, revision, sha256, archive, configs, tls)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
 - `card-source`: `source.json`
 - `card-authorizer`: `authorizer.json`, `verifier.json` (the pins), `signer.json` and `current.json`
+
+For `card-authorizer`, `tls` names the receiver's certificate and key.
 
 It runs these steps in order and stops at the first failure:
 1. Check the machine type and the Python version: 3.12 for `card-source`, 3.13 for `card-authorizer`.
 2. Check the config files against the paths the units fix:
-   - the signer socket and the pins path;
+   - the signer socket, the pins path and the TLS credential paths;
    - the state, ledger and status-socket directories, and the source index;
    - the same pins in `signer.json` and `verifier.json`;
    - the same relay host, port and peer for the authorizer and the status relay.
@@ -141,6 +172,7 @@ It runs these steps in order and stops at the first failure:
 8. Place the files:
    - the configs: owner root, the unit's group, mode 0640;
    - the signer's empty ledger: mode 0600; an existing ledger keeps its content;
+   - links to the receiver's TLS pair, for `LoadCredential=`;
    - the units, in `/etc/systemd/system`: mode 0644.
 
 It does not reload systemd and does not enable or start a unit. It creates no key, certificate, token or pin. Those files must be in place before the units are enabled.
@@ -159,7 +191,7 @@ It does not reload systemd and does not enable or start a unit. It creates no ke
 | 8 | Signer ledger | authorizer host | created empty at install; the signer refuses a missing ledger | `/var/lib/ztatement-card-signer/ledger.db`, 0600, without the `single_statement` index |
 | 9 | Signer socket | authorizer host | `ztatement-card-signer.socket` | `/run/ztatement-card-signer/sign.sock`, 0660, owner root, group `ztatement-authorizer` |
 | 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience`, `signer` (6), `source` (2) |
-| 11 | Authorizer TLS certificate and key | authorizer host | the receiver's Tailscale certificate (`/etc/ztatement-space/<name>.crt` and `.key`) | publicly trusted. The key must reach `ztatement-authorizer`. `ztatement-renew` restarts only the receiver after a renewal, so the authorizer needs its own restart. |
+| 11 | Authorizer TLS certificate and key | authorizer host | the receiver's Tailscale certificate (`/etc/ztatement-space/<name>.crt` and `.key`), linked at staging | publicly trusted; passed through `LoadCredential=`, so the key stays root-only. A renewal restarts the authorizer after the receiver. |
 | 12 | `zloop` and `zozo` bearer tokens | authorizer host | generated on the host: 32 random bytes each, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop token is copied to the zloop host's `token_file` (0600). The owner enters the zozo token in Rakazo (owner step 2). |
 | 13 | Authorizer state | authorizer host | created by the service | SQLite in `/var/lib/ztatement-card-authorizer`, 0700 |
 | 14 | Webhook key file | authorizer host | **the owner** reveals it in Rakazo; written on the host | `/etc/ztatement-card/rakazo-webhook.key`, regular file, 0600, `ztatement-authorizer` |
@@ -218,6 +250,7 @@ ZoZo cannot add MCP servers, restrict assignments, add Allow rules or reveal the
   - the users created, once;
   - a kept ledger;
   - refused configs, refused changed files, and a failed import check or verify, after which nothing has been placed.
+- `tests/ops/direct_ingress_test.py` covers the receiver guard's card option. `tests/ops/renew_restart_test.py` covers the authorizer's restart after a renewal.
 - `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test, the packaging test or the staging test.
 
 ## Limits

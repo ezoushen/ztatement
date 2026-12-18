@@ -16,6 +16,8 @@ SERVICE = "ztatement/authorizer/service.py"
 NODE = ["node", "tests/rakazo/provider_card_test.mjs"]
 PACKAGE = [sys.executable, "-IB", "tests/ops/card_package_test.py"]
 STAGE = [sys.executable, "-IB", "tests/ops/card_stage_test.py"]
+INGRESS = [sys.executable, "-IB", "tests/ops/direct_ingress_test.py"]
+RENEW = [sys.executable, "-IB", "tests/ops/renew_restart_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -273,6 +275,27 @@ MUTANTS = [
         'assert {k: signer.get(k) for k in pins} == pins, "signer and verifier pins"',
         "assert True",
         STAGE,
+    ),
+    (
+        "staging requires the authorizer's TLS pair through LoadCredential",
+        "ops/stage.py",
+        'assert tls == (CREDENTIALS + "/tls.crt", CREDENTIALS + "/tls.key"), (',
+        "assert True, (",
+        STAGE,
+    ),
+    (
+        "the receiver guard opens the card port only when asked",
+        "ops/direct_ingress.py",
+        "    if card:\n",
+        "    if True:\n",
+        INGRESS,
+    ),
+    (
+        "a renewal restarts the card authorizer",
+        "ops/renew.py",
+        '["systemctl", "try-restart", "ztatement-card-authorizer.service"]',
+        '["systemctl", "is-active", "ztatement-card-authorizer.service"]',
+        RENEW,
     ),
 ]
 

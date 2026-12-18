@@ -95,6 +95,13 @@ def install(cfg, cert, key, version):
     subprocess.run(
         ["systemctl", "restart", "ztatement-space.service"], check=True, timeout=60
     )
+    # The card authorizer loads the same pair at start. Restart it only if it runs; its absence or
+    # failure must not stop the receiver's renewal.
+    subprocess.run(
+        ["systemctl", "try-restart", "ztatement-card-authorizer.service"],
+        check=False,
+        timeout=60,
+    )
     subprocess.run(
         ["systemctl", "start", "ztatement-ingress.service"], check=True, timeout=60
     )

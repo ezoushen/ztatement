@@ -31,8 +31,8 @@ AUTHORIZER = {
     "host": "authorizer.invalid",
     "bind": "0.0.0.0",
     "port": 8443,
-    "cert": "/etc/ztatement-card/tls.pem",
-    "key": "/etc/ztatement-card/tls.key",
+    "cert": "/run/credentials/ztatement-card-authorizer.service/tls.crt",
+    "key": "/run/credentials/ztatement-card-authorizer.service/tls.key",
     "auth": {"zloop": "5" * 64, "zozo": "6" * 64},
     "state": "/var/lib/ztatement-card-authorizer/authorizer.db",
     "verifier": "/etc/ztatement-card/verifier.json",
@@ -77,6 +77,10 @@ CONFIGS = {
         | {"current": CURRENT},
     },
 }
+TLS = (
+    "/etc/ztatement-space/receiver.example.crt",
+    "/etc/ztatement-space/receiver.example.key",
+)
 USERADD = ["useradd", "--system", "--user-group", "--no-create-home"]
 USERADD += ["--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin"]
 
@@ -125,11 +129,13 @@ class Host:
 
 
 def tree(base):
+    def entry(p):
+        if p.is_symlink():
+            return None, "-> " + os.readlink(p)
+        return p.stat().st_mode & 0o777, p.read_bytes() if p.is_file() else None
+
     return {
-        str(p.relative_to(base)): (
-            p.stat().st_mode & 0o777,
-            p.read_bytes() if p.is_file() else None,
-        )
+        str(p.relative_to(base)): entry(p)
         for p in base.rglob("*")
         if p.relative_to(base).parts[0] != "opt"
     }
@@ -139,6 +145,9 @@ def host_root(temp):
     base = Path(temp).resolve() / "host"
     (base / "etc/systemd/system").mkdir(parents=True)
     (base / "var/lib").mkdir(parents=True)
+    (base / "etc/ztatement-space").mkdir(mode=0o700)
+    for name in TLS:
+        (base / name.lstrip("/")).write_text("receiver pair\n")
     return base
 
 
@@ -211,7 +220,7 @@ def install(temp, finals):
         base = host_root(here)
         host = Host()
         units = stage.install_card(
-            "card-authorizer", final, configs, base, host.run, host.ids
+            "card-authorizer", final, configs, base, host.run, host.ids, tls=TLS
         )
         system = base / "etc/systemd/system"
         assert units == sorted(
@@ -241,6 +250,10 @@ def install(temp, finals):
             "var": (0o755, None),
         }
         expected |= {"etc/systemd/system": (0o755, None), "var/lib": (0o755, None)}
+        expected |= {"etc/ztatement-space": (0o700, None)}
+        expected |= {n.lstrip("/"): (0o644, b"receiver pair\n") for n in TLS}
+        expected |= {"etc/ztatement-card/tls.crt": (None, "-> " + TLS[0])}
+        expected |= {"etc/ztatement-card/tls.key": (None, "-> " + TLS[1])}
         assert tree(base) == expected, set(tree(base)) ^ set(expected)
         print(
             "PASS authorizer host: users, configs 0640, empty ledger 0600, units 0644; no key, token or pin placed"
@@ -248,7 +261,9 @@ def install(temp, finals):
         ledger = base / "var/lib/ztatement-card-signer/ledger.db"
         ledger.write_bytes(b"live")
         host.calls.clear()
-        stage.install_card("card-authorizer", final, configs, base, host.run, host.ids)
+        stage.install_card(
+            "card-authorizer", final, configs, base, host.run, host.ids, tls=TLS
+        )
         assert [c[0] for c in host.calls] == ["runuser", "systemd-analyze"]
         assert ledger.read_bytes() == b"live"
         print("PASS a second run creates no user and keeps the existing ledger")
@@ -257,21 +272,33 @@ def install(temp, finals):
         host.calls.clear()
         assert refused(
             lambda: stage.install_card(
-                "card-authorizer", final, changed, base, host.run, host.ids
+                "card-authorizer", final, changed, base, host.run, host.ids, tls=TLS
             ),
             message="differs",
         )
         assert host.calls == [] and tree(base) == before
+        for tls, message in (
+            (None, "TLS pair"),
+            ((TLS[0], "/etc/ztatement-space/absent.key"), "TLS pair"),
+            ((TLS[1], TLS[0]), "differs"),
+        ):
+            assert refused(
+                lambda tls=tls: stage.install_card(
+                    "card-authorizer", final, configs, base, host.run, host.ids, tls=tls
+                ),
+                message=message,
+            )
+        assert host.calls == [] and tree(base) == before
         (system / units[0]).write_bytes(b"[Unit]\n")
         assert refused(
             lambda: stage.install_card(
-                "card-authorizer", final, configs, base, host.run, host.ids
+                "card-authorizer", final, configs, base, host.run, host.ids, tls=TLS
             ),
             message="differs",
         )
         assert host.calls == []
         print(
-            "PASS a config or unit with other content is refused before anything changes"
+            "PASS a config, unit or certificate link with other content, or a missing TLS pair, is refused before anything changes"
         )
     for fail in ("import", "verify"):
         with TemporaryDirectory(dir=temp) as here:
@@ -281,6 +308,7 @@ def install(temp, finals):
             assert refused(
                 stage.install_card,
                 *("card-authorizer", final, configs, base, host.run, host.ids),
+                tls=TLS,
             )
             assert tree(base) == empty
             assert host.calls[-1][0] == (
@@ -305,8 +333,15 @@ def install(temp, finals):
             "etc/ztatement-card",
             "etc/ztatement-card/source.json",
             "etc/systemd/system/ztatement-card-source.service",
+            "etc/ztatement-space",
+            *(n.lstrip("/") for n in TLS),
         }
         assert tree(base)["etc/ztatement-card/source.json"][0] == 0o640
+        assert refused(
+            lambda: stage.install_card(
+                "card-source", source, configs, base, host.run, host.ids, tls=TLS
+            )
+        )
     print("PASS Rakazo host: one user, one config, one unit, no ledger")
 
 
@@ -320,6 +355,12 @@ def configs_refused():
         return role, configs
 
     cases = {
+        "TLS read from a file instead of the unit's credentials": changed(
+            "card-authorizer",
+            "authorizer.json",
+            ["cert"],
+            "/etc/ztatement-card/tls.pem",
+        ),
         "another signer socket": changed(
             "card-authorizer", "authorizer.json", ["signer"], "/run/x/sign.sock"
         ),
