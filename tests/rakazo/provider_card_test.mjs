@@ -57,7 +57,19 @@ const events = {
   },
 };
 let allowed = true, retained = true, gap = false, edits = null, grant = null, cardRole = "bot";
+// Lookup: bot root messages in the window, and the first direct reply by seq from any author.
+let candidates = [card], replies = [reply], window = null;
 const reads = [];
+const direct = {
+  spaceId: scope.space,
+  groupId: null,
+  helperBotId: null,
+  externalConversationId: null,
+  OR: [
+    { botId: "zozo", bot: { spaceId: "test", archivedAt: null }, memberUserId: null, memberBotId: null },
+    { botId: null, memberBotId: "zozo", memberBot: { spaceId: "test", archivedAt: null }, memberUserId: "account" },
+  ],
+};
 const tx = {
   thread: {
     async findUnique({ where, select }) {
@@ -67,19 +79,29 @@ const tx = {
     },
   },
   message: {
-    async findFirst({ where, select }) {
+    async findMany({ where, select, orderBy, take }) {
+      assert.deepEqual(where, {
+        threadId: scope.thread,
+        role: "bot",
+        botId: scope.bot,
+        authorUserId: null,
+        replyToMessageId: null,
+        createdAt: { gte: new Date(window.after * 1000), lt: new Date(window.before * 1000) },
+        thread: direct,
+      });
+      assert.deepEqual([select, orderBy, take], [{ id: true, blocks: true }, { seq: "asc" }, 201]);
+      return candidates;
+    },
+    async findFirst({ where, select, orderBy }) {
       assert.equal(where.threadId, scope.thread);
       // The direct thread: the shared bot's or the member's own private bot thread, never a group.
-      assert.deepEqual(where.thread, {
-        spaceId: scope.space,
-        groupId: null,
-        helperBotId: null,
-        externalConversationId: null,
-        OR: [
-          { botId: "zozo", bot: { spaceId: "test", archivedAt: null }, memberUserId: null, memberBotId: null },
-          { botId: null, memberBotId: "zozo", memberBot: { spaceId: "test", archivedAt: null }, memberUserId: "account" },
-        ],
-      });
+      assert.deepEqual(where.thread, direct);
+      if (select.id && !select.clientNonce) {
+        const { threadId, replyToMessageId, thread: shape, ...filters } = where;
+        assert.deepEqual([replyToMessageId, shape, select, orderBy], [card.id, direct, { id: true }, { seq: "asc" }]);
+        const match = replies.find((m) => Object.entries(filters).every(([k, v]) => m[k] === v));
+        return match ? { id: match.id } : null;
+      }
       assert.ok(select.clientNonce && !select.toolHistory);
       reads.push(where.id);
       if (where.id === card.id) {
@@ -90,10 +112,11 @@ const tx = {
         return cardRole === "bot" ? card : null;
       }
       assert.deepEqual(
-        [where.id, where.role, where.botId, where.authorUserId, where.replyToMessageId],
-        [reply.id, "user", null, scope.subject, card.id],
+        [where.role, where.botId, where.authorUserId, where.replyToMessageId],
+        ["user", null, scope.subject, card.id],
       );
-      return reply;
+      // Prisma returns nothing when the first reply is not the account's own.
+      return where.id === reply.id ? reply : null;
     },
   },
   event: {
@@ -125,8 +148,8 @@ const client = {
 const target = { ...scope, parent: card.id, reply: reply.id };
 const authorize = async (transaction, request, mode) => {
   assert.equal(transaction, tx);
-  assert.equal(mode, "card");
-  assert.deepEqual(request, target);
+  const { digest, after, before } = request;
+  assert.deepEqual(request, mode === "lookup" ? { ...scope, digest, after, before } : target);
   return { authorized: allowed, historyComplete: retained, apiGrants: grant ? [grant] : [] };
 };
 
@@ -207,10 +230,15 @@ async function read(query, change = {}) {
   assert.equal(code, 0);
   return JSON.parse(out);
 }
-const proofs = { op: "proofs", parent: card.id, reply: reply.id };
+const after = Math.floor(card.createdAt.getTime() / 1000) - 10;
+window = { digest: createHash("sha256").update(card.blocks[0].text).digest("hex"), after, before: after + 600 };
+const proofs = { op: "card", ...window };
 try {
-  const { source: proof } = await read(proofs);
-  const body = proof.body;
+  const found = await read(proofs);
+  assert.deepEqual(Object.keys(found).sort(), ["card", "source"]);
+  assert.equal(found.card.id, card.id);
+  assert.equal(found.card.text, card.blocks[0].text);
+  const body = found.source.body;
   assert.equal(body.text, "核准");
   assert.equal(body.context.origin, "account-only");
   assert.equal(body.context.replyTo, card.id);
@@ -227,6 +255,7 @@ try {
     expires: Math.floor(card.createdAt.getTime() / 1000) + 300,
   };
   assert.equal(body.context.parentDigest, digest(cardBody));
+  assert.deepEqual(found.card, cardBody);
   const status = {
     ref: digest([body.issuer, body.subject, body.conversation, body.id]),
     sid: digest(body),
@@ -241,12 +270,33 @@ try {
   edits = null;
   assert.equal((await read({ ...status, ref: randomBytes(32).toString("hex") })).body.active, false);
   for (const query of [
-    { op: "proofs", parent: card.id, reply: card.id },
-    { op: "proofs", parent: card.id },
+    { op: "proofs", parent: card.id, reply: reply.id },
+    { ...proofs, digest: "0".repeat(64) },
+    { ...proofs, before: after + 3601 },
+    { ...proofs, before: after },
+    { ...proofs, after: 0 },
     { ...proofs, extra: 1 },
     { op: "parent" },
   ])
     assert.ok((await read(query)).error);
+  // The first direct reply decides: another author's, or none, refuses; so do two matching cards.
+  replies = [{ ...reply, id: "intruder", authorUserId: "someone-else" }, reply];
+  assert.ok((await read(proofs)).error);
+  replies = [];
+  assert.ok((await read(proofs)).error);
+  replies = [reply];
+  candidates = [card, { ...card, id: "copy" }];
+  assert.ok((await read(proofs)).error);
+  candidates = [{ ...card, id: "other", blocks: [{ kind: "text", text: "other" }] }, card];
+  assert.equal((await read(proofs)).card.id, card.id);
+  candidates = [{ ...card, blocks: [card.blocks[0], card.blocks[0]] }];
+  assert.ok((await read(proofs)).error);
+  const others = Array.from({ length: 200 }, (_, n) => ({ ...card, id: `bot-${n}`, blocks: [{ kind: "text", text: `${n}` }] }));
+  candidates = [...others.slice(1), card];
+  assert.equal((await read(proofs)).card.id, card.id);
+  candidates = [...others, card];
+  assert.ok((await read(proofs)).error);
+  candidates = [card];
   for (const change of [{ space: "other" }, { thread: "other" }, { bot: "other" }, { subject: "other" }, { group: "g1" }])
     assert.ok((await read(proofs, change)).error);
   allowed = false;
@@ -279,7 +329,7 @@ try {
   events.answer.payload.replyPreview = preview;
   assert.equal((await read(proofs)).source.body.context.origin, "account-only");
   console.log(
-    "PASS card provider: DM thread by conversationMode (both threads present), message_user card, UI reply with automatic preview only, live status by ref, edits, scope, access, gap, API grant per card",
+    "PASS card provider: DM thread by conversationMode (both threads present), card lookup by text digest in the request window, first direct reply only, duplicate and overflow refusal, message_user card, UI reply with automatic preview only, live status by ref, edits, scope, access, gap, API grant per card",
   );
 } finally {
   server.close();

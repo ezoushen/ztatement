@@ -1,11 +1,14 @@
 """Card authorization matrix with synthetic Rakazo rows and disposable keys.
 
-Rakazo card reply -> card-mode source reader with ref index -> account-only signer -> pinned verifier
-(project_verify.py subprocess) -> authorizer. The last phase runs the production chain: mTLS source
-relay, socket-activated signer process, verifier subprocess and the HTTPS MCP edge with two roles.
+zloop open -> Rakazo webhook -> ZoZo posts the card -> the owner's first direct reply -> ZoZo submits the
+request and the card text -> card-mode source lookup with ref index -> account-only signer -> pinned
+verifier (project_verify.py subprocess) -> authorizer -> zloop decision with a live re-check. The last
+phase runs the production chain: webhook over HTTPS, mTLS source relay, socket-activated signer process,
+verifier subprocess and the HTTPS MCP edge with two roles.
 """
 
 import asyncio
+import itertools
 import json
 import socket
 import sqlite3
@@ -18,13 +21,16 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from secrets import token_hex
+from secrets import token_hex, token_urlsafe
 from tempfile import TemporaryDirectory
 
 import httpx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 here = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(here))
@@ -47,14 +53,16 @@ SCOPE = {
 }
 CARD_SCOPE = {"issuer": SPACE, "conversation": THREAD, "audience": AUDIENCE, "bot": BOT}
 REQUEST = {
-    "zloop_run": "zloop-run-42",
+    "zloop_run": "zloop-run-0000",
     "action": "phase-advance",
     "card": "/cards/demo/card.md",
-    "revision": "sha256:rev-7",
+    "revision": "rev-0007",
     "target": "demo.preview",
 }
+EFFORTS = {"dispatch_effort": "high", "review_effort": "low"}
 MISMATCH = "reply is not to this request's card"
-PHRASE = "reply is not the approval phrase"
+DIFFERS = "card text differs from the request"
+RUNS = itertools.count(1)
 results = []
 
 
@@ -84,6 +92,9 @@ class World:
 
     def __init__(self):
         self.records, self.seq = {}, 0
+        self.bots = {
+            BOT
+        }  # whose root messages lookup returns; a faulty host may return others
 
     def post(
         self, mid, text, created, *, parent=None, bot=None, api=False, quote=True,
@@ -146,6 +157,24 @@ class World:
         history = self.records[mid]["history"]
         history.append(history[0] | {"type": "thread.message.updated"})
 
+    def lookup(self, digest, after, before):
+        """The provider's lookup: the bot's only root card with this text in [after, before) and the
+        first direct reply to it by seq, whoever wrote it."""
+        rows = sorted(
+            (e["message"] for e in self.records.values()), key=lambda r: r["seq"]
+        )
+        rows = [r for r in rows if r["threadId"] == THREAD]
+        cards = [
+            r for r in rows
+            if (r["role"], r["authorUserId"], r["replyToMessageId"]) == ("bot", None, None) and r["botId"] in self.bots
+            and after <= datetime.fromisoformat(r["createdAt"]).timestamp() < before
+            and sha256(r["blocks"][0]["text"].encode()).hexdigest() == digest
+        ]  # fmt: skip
+        if len(cards) != 1:
+            return None
+        replies = [r["id"] for r in rows if r["replyToMessageId"] == cards[0]["id"]]
+        return [cards[0]["id"], replies[0]] if replies else None
+
 
 class Clock:
     def __init__(self):
@@ -156,18 +185,28 @@ class Clock:
 
 
 class TestChain:
-    """In-process source reader and signer behind the same hops the production Chain uses."""
+    """In-process webhook, source reader and signer behind the same hops the production Chain uses."""
 
     def __init__(self, reader, signer, verify, run):
         self.reader, self.signer, self.verify, self.run = reader, signer, verify, run
-        self.after_sign, self.down, self.last = None, set(), None
+        self.after_sign, self.tamper, self.down, self.last = None, None, set(), None
+        self.notified = []
 
-    async def proofs(self, card, reply):
+    async def notify(self, request):
+        require("notify" not in self.down)
+        self.notified.append(request)
+
+    async def lookup(self, digest, after, before):
         require("source" not in self.down)
-        query = {"op": "proofs", "parent": card, "reply": reply}
+        query = {"op": "card", "digest": digest, "after": after, "before": before}
         result = await asyncio.to_thread(handle, self.reader, query)
-        require(set(result) == {"source"})
-        return result["source"]
+        require(set(result) == {"source", "card"})
+        return self.tamper(result) if self.tamper else result
+
+    async def current(self, ref, sid, challenge):
+        require("current" not in self.down)
+        query = {"ref": ref, "sid": sid, "challenge": challenge}
+        return await asyncio.to_thread(handle, self.reader, query)
 
     async def sign(self, proof):
         self.last = await self.run(self.signer.sign, {"source": proof})
@@ -202,32 +241,67 @@ def hexkey(key):
     return key.public_key().public_bytes_raw().hex()
 
 
+def fresh(fields=REQUEST):
+    """A distinct scope, so that open never reuses another case's pending request."""
+    return fields | {"zloop_run": f"zloop-run-{next(RUNS):04d}"}
+
+
 async def outcome(pending):
+    try:
+        return (await pending)["state"]
+    except Denied as error:
+        return str(error)
+
+
+async def code(pending):
     try:
         await pending
     except Denied as error:
-        return str(error)
-    return "approved"
+        return error.code
+    return "ok"
 
 
-def ruling(call, *args, **kwargs):
+async def decided(auth, case, **changed):
     try:
-        return call(*args, **kwargs)["state"]
+        return (await auth.decision(case["id"], **case["fields"] | changed))["decision"]
     except Denied as error:
-        return str(error)
+        return error.code
 
 
-def prepared(auth, world, *, ttl=1800, fields=REQUEST, offset=0, shown=None, posted=None,
-             reply="核准", reply_with=None, card_with=None):  # fmt: skip
-    """ZoZo fetches and posts the card, reports it, and the owner replies."""
-    request = auth.open(ttl, **fields)
-    created = request["issued_at"] + offset
-    text = card_text(shown(request)) if shown else auth.card(request["id"])["text"]
-    card, answer = "card-" + uuid.uuid4().hex[:8], "msg-" + uuid.uuid4().hex[:8]
-    world.post(card, text, created, **({"bot": BOT} | (card_with or {})))
-    auth.posted(request["id"], *(posted or (lambda c, at: (c, iso(at))))(card, created))
-    world.post(answer, reply, created, parent=card, **(reply_with or {}))
-    return request, card, answer
+async def prepared(auth, world, *, ttl=1800, fields=REQUEST, offset=0, shown=None, copies=1,
+                   first=None, reply="核准", reply_to=True, reply_delay=0, reply_with=None,
+                   card_with=None):  # fmt: skip
+    """zloop opens a request, ZoZo fetches the card and posts it, and the owner replies to it.
+
+    shown: the request as ZoZo renders it. first: an earlier direct reply (post arguments and text).
+    reply None: no owner reply. reply_to False: the owner's text is a plain message, not a reply.
+    """
+    fields = fresh(fields)
+    opened = await auth.open(ttl, **fields)
+    text = auth.card(opened["id"])["text"]
+    posted = card_text(shown(fields | opened)) if shown else text
+    created = opened["issued_at"] + offset
+    card = "card-" + uuid.uuid4().hex[:8]
+    for n in range(copies):
+        mid = card if n == 0 else f"{card}-{n}"
+        world.post(mid, posted, created, **({"bot": BOT} | (card_with or {})))
+    if first is not None:
+        first = dict(first)
+        mid = "msg-" + uuid.uuid4().hex[:8]
+        world.post(mid, first.pop("text"), created, parent=card, **first)
+    answer = "msg-" + uuid.uuid4().hex[:8]
+    if reply is not None:
+        parent = card if reply_to else None
+        world.post(
+            answer, reply, created + reply_delay, parent=parent, **(reply_with or {})
+        )
+    return {
+        "fields": fields,
+        "text": text,
+        "posted": posted,
+        "card": card,
+        "answer": answer,
+    } | {k: opened[k] for k in ("id", "issued_at", "expires_at")}
 
 
 def sized(units, tail=""):
@@ -243,9 +317,16 @@ def sized(units, tail=""):
     return REQUEST | {"card": card, "target": target + tail}
 
 
-async def attempt(auth, world, **kwargs):
-    request, _, answer = prepared(auth, world, **kwargs)
-    return await outcome(auth.submit(request["id"], answer))
+async def attempt(auth, world, copy=None, **kwargs):
+    """One submission; copy(case) is the card text ZoZo sends back, by default the true one."""
+    case = await prepared(auth, world, **kwargs)
+    return await outcome(auth.submit(case["id"], copy(case) if copy else case["text"]))
+
+
+async def approved(auth, world, **kwargs):
+    case = await prepared(auth, world, **kwargs)
+    assert await outcome(auth.submit(case["id"], case["text"])) == "approved"
+    return case
 
 
 @asynccontextmanager
@@ -266,9 +347,13 @@ async def unix(path, serve):
 
 def provider(world):
     async def serve(query):
-        assert query["scope"] == SCOPE and query["mode"] == "card"
-        ids = [query["locator"][k] for k in ("parent", "reply")]
-        if all(mid in world.records for mid in ids):
+        assert query["scope"] == SCOPE and query["mode"] in ("card", "lookup")
+        locator = query["locator"]
+        if query["mode"] == "lookup":
+            ids = world.lookup(**locator)
+        else:
+            ids = [locator[k] for k in ("parent", "reply")]
+        if ids and all(mid in world.records for mid in ids):
             records = [world.records[mid] for mid in ids]
             return {"challenge": query["challenge"], "records": records}
 
@@ -311,6 +396,7 @@ def setup(root, keys):
 async def matrix(root):
     names = ("source", "signer", "owner", "other")
     keys = {k: Ed25519PrivateKey.generate() for k in names}
+    pinned = {k: keys[k].public_key() for k in ("source", "signer")}
     service, ledger, reader = setup(root, keys)
     world = World()
     loop = asyncio.get_running_loop()
@@ -342,83 +428,203 @@ async def matrix(root):
         forged = await run(variant, AccountOnlySigner, keys["other"], "forged.db")
         chain = TestChain(reader, signer, verify, run)
         clock = Clock()
-        auth = Authorizer(root / "authorizer.db", CARD_SCOPE, chain, clock)
+        auth = Authorizer(root / "authorizer.db", CARD_SCOPE, pinned, chain, clock)
 
-        print("== A. positive: the owner replies 核准 to ZoZo's card")
-        request, card, answer = prepared(auth, world)
+        async def revoke(statement):
+            proof = seal(keys["owner"], "revoke", {"sid": statement["body"]["sid"]})
+            await run(signer.revoke, proof)
+
+        print("== A. positive: the owner's first direct reply to ZoZo's card is 核准")
+        case = await prepared(auth, world)
+        report(
+            "opening asks Rakazo to start the card routine",
+            chain.notified[-1],
+            case["id"],
+        )
         report(
             "statement verified and bound to the request",
-            await outcome(auth.submit(request["id"], answer)),
+            await outcome(auth.submit(case["id"], case["text"])),
             "approved",
+        )
+        quote = world.records[case["answer"]]["message"]["replyQuote"]
+        report(
+            "the reply's automatic quote carries the request id",
+            quote,
+            "zloop 授權請求 " + case["id"],
         )
         body = chain.last["body"]["source"]["body"]
         context = (body["context"]["origin"], body["context"]["replyTo"])
-        report("account-only statement names the card", context, ("account-only", card))
-        for field, value in (("action", "merge"), ("zloop_run", "zloop-run-43"), ("revision", "sha256:rev-8"),
-                             ("card", "/cards/other.md"), ("target", "prod.deploy")):  # fmt: skip
-            changed = REQUEST | {field: value}
-            report(f"decision with changed {field} refused",
-                   ruling(auth.decision, request["id"], **changed),
-                   "action, run, card, revision or target changed")  # fmt: skip
-        decided = auth.decision(request["id"], **REQUEST)
-        report("zloop consumes the exact approved request once",
-               (decided["state"], decided["statement"], decided["humanPresenceProved"]),
-               ("approved", digest(body), False))  # fmt: skip
         report(
-            "second consumption refused",
-            ruling(auth.decision, request["id"], **REQUEST),
-            "request is consumed",
+            "account-only statement names the card",
+            context,
+            ("account-only", case["card"]),
         )
-        restarted = Authorizer(root / "authorizer.db", CARD_SCOPE, chain, clock)
+        for field, value in (("action", "take-over"), ("zloop_run", "zloop-run-9999"), ("revision", "rev-0008"),
+                             ("card", "/cards/other.md"), ("target", "prod.deploy")):  # fmt: skip
+            report(
+                f"decision with changed {field} reads mismatch",
+                await decided(auth, case, **{field: value}),
+                "mismatch",
+            )
+        answer = await auth.decision(case["id"], **case["fields"])
+        report("zloop takes the exact approved request once",
+               (answer["decision"], answer["statement"], answer["origin"], answer["human_presence_proved"]),
+               ("approved", digest(body), "account-only", False))  # fmt: skip
         report(
-            "consumption after restart refused",
-            ruling(restarted.decision, request["id"], **REQUEST),
-            "request is consumed",
+            "a repeated decision reads consumed", await decided(auth, case), "consumed"
+        )
+        restarted = Authorizer(root / "authorizer.db", CARD_SCOPE, pinned, chain, clock)
+        report(
+            "still consumed after restart", await decided(restarted, case), "consumed"
         )
         report(
             "resubmission after restart refused",
-            await outcome(restarted.submit(request["id"], answer)),
+            await outcome(restarted.submit(case["id"], case["text"])),
             "request is consumed",
         )
-        waiting = auth.open(1800, **REQUEST)
-        report(
-            "no reply yet: decision stays pending",
-            ruling(auth.decision, waiting["id"], **REQUEST),
-            "pending",
+        window = (
+            sha256(case["text"].encode()).hexdigest(),
+            case["issued_at"],
+            case["expires_at"],
         )
-        again = await chain.sign(await chain.proofs(card, answer))
+        found = await chain.lookup(*window)
+        report("the source names the card it found", found["card"]["id"], case["card"])
+        again = await chain.sign(found["source"])
         report(
             "re-signing the same reply yields the same statement id",
             again["body"]["sid"],
             digest(body),
         )
 
-        print("== B. wrong binding")
-        other = auth.open(1800, **REQUEST | {"action": "merge"})
-        _, card_a, answer_a = prepared(auth, world)
-        merge = REQUEST | {"action": "merge"}
-        second = prepared(auth, world, fields=merge)[0]["id"]
-        misdirected = await outcome(auth.submit(second, answer_a))
+        print("== A2. open: one pending request per scope, webhook retry")
+        fields = fresh()
+        first = await auth.open(1800, **fields)
+        second = await auth.open(1800, **fields)
+        report("a rerun gate with the same scope gets the pending request",
+               (second["id"], first["reused"], second["reused"]), (first["id"], False, True))  # fmt: skip
+        report("no reply yet: decision reads pending",
+               await decided(auth, {"id": first["id"], "fields": fields}), "pending")  # fmt: skip
         report(
-            "reply to request A's card submitted for B", misdirected, "source refused"
+            "a notified request is not announced again",
+            chain.notified.count(first["id"]),
+            1,
         )
+        chain.down = {"notify"}
+        fields = fresh()
+        quiet = await auth.open(1800, **fields)
         report(
-            "B stays pending after it",
-            ruling(auth.decision, second, **merge),
-            "pending",
+            "webhook down: the request is kept and reads not notified",
+            quiet["notified"],
+            False,
         )
+        chain.down = set()
+        retried = await auth.open(1800, **fields)
+        report("the rerun gate retries the webhook",
+               (retried["id"], retried["notified"]), (quiet["id"], True))  # fmt: skip
+        fields = fresh()
+        short = await auth.open(60, **fields)
+        clock.shift = 61
+        later = await auth.open(60, **fields)
+        clock.shift = 0
+        report("an expired request is not reused", later["id"] != short["id"], True)
+        report("the expired request reads expired",
+               await decided(auth, {"id": short["id"], "fields": fields}), "expired")  # fmt: skip
+
+        print("== A3. target forms and argument errors")
+        for label, target, shown in (("null target", None, "目標: -"),
+                                     ("object target", EFFORTS, '目標: {"dispatch_effort":"high","review_effort":"low"}')):  # fmt: skip
+            case = await approved(auth, world, fields=REQUEST | {"target": target})
+            report(
+                f"{label} is shown on the card",
+                shown in case["text"].splitlines(),
+                True,
+            )
+            if target is not None:
+                report("object target with another value reads mismatch",
+                       await decided(auth, case, target=EFFORTS | {"review_effort": "high"}), "mismatch")  # fmt: skip
+                case["fields"] = case["fields"] | {
+                    "target": dict(reversed(EFFORTS.items()))
+                }
+            report(
+                f"{label} approved end to end (key order ignored)",
+                await decided(auth, case),
+                "approved",
+            )
+        for label, ttl, fields in (
+            ("ttl above 3600", 3601, fresh()),
+            ("ttl zero", 0, fresh()),
+            ("ttl as text", "600", fresh()),
+            ("nested target object", 600, fresh() | {"target": {"a": {"b": 1}}}),
+            ("empty target object", 600, fresh() | {"target": {}}),
+            ("control character in a field", 600, fresh() | {"card": "/cards/a\nb.md"}),
+            ("empty field", 600, fresh() | {"revision": ""}),
+            ("missing field", 600, {k: v for k, v in fresh().items() if k != "target"}),
+        ):
+            report(
+                f"open refuses {label}",
+                await code(auth.open(ttl, **fields)),
+                "invalid_arguments",
+            )
+        report("decision for an unknown request",
+               await code(auth.decision(token_hex(16), **REQUEST)), "unknown_request")  # fmt: skip
+
+        print("== B. card and reply binding")
+        a = await prepared(auth, world)
+        b = await prepared(auth, world, reply=None)
+        report("the owner replied only to A's card: B is refused",
+               await outcome(auth.submit(b["id"], b["text"])), "source refused")  # fmt: skip
+        report(
+            "B named with A's card text",
+            await outcome(auth.submit(b["id"], a["text"])),
+            DIFFERS,
+        )
+        report("B stays pending", await decided(auth, b), "pending")
+        report(
+            "A approves from its own reply",
+            await outcome(auth.submit(a["id"], a["text"])),
+            "approved",
+        )
+        action = lambda request: request | {"action": "take-over"}
         for label, want, kwargs in (
-            ("ZoZo shows a different action", MISMATCH, {"shown": lambda r: r | {"action": "demo.preview"}}),
-            ("ZoZo shows an older card revision", MISMATCH, {"shown": lambda r: r | {"revision": "sha256:rev-6"}}),
-            ("ZoZo shows another request's card", MISMATCH, {"shown": lambda r: r | {"id": other["id"]}}),
-            ("ZoZo reports a card the reply does not answer", "source refused", {"posted": lambda c, at: (card_a, iso(at))}),
-            ("ZoZo reports a wrong card time", MISMATCH, {"posted": lambda c, at: (c, iso(at + 5))}),
-            ("card posted before the request was opened", "reply outside the request window", {"offset": -120}),
+            ("ZoZo posts a card with another action", "source refused", {"shown": action}),
+            ("ZoZo posts an older card revision", "source refused", {"shown": lambda r: r | {"revision": "rev-0006"}}),
+            ("ZoZo posts another request's card", "source refused", {"shown": lambda r: r | {"id": a["id"]}}),
+            ("ZoZo copies back the changed card it posted", DIFFERS, {"shown": action, "copy": lambda c: c["posted"]}),
+            ("ZoZo copies back the card with a trailing newline", DIFFERS, {"copy": lambda c: c["text"] + "\n"}),
+            ("card posted before the request was opened", "source refused", {"offset": -120}),
+            ("card posted after the request expired", "source refused", {"ttl": 60, "offset": 61}),
+            ("the same card text posted twice", "source refused", {"copies": 2}),
+            ("核准 sent as a plain message, not a reply", "source refused", {"reply_to": False}),
         ):  # fmt: skip
             report(label, await attempt(auth, world, **kwargs), want)
+        clock.shift = -500
+        report("reply posted after the request expired",
+               await attempt(auth, world, ttl=60, offset=10, reply_delay=480), "reply outside the request window")  # fmt: skip
+        clock.shift = 0
+        chain.tamper = lambda found: (
+            found | {"card": found["card"] | {"id": "card-elsewhere"}}
+        )
+        report(
+            "source names another card than the reply's parent",
+            await attempt(auth, world),
+            MISMATCH,
+        )
+        chain.tamper = lambda found: (
+            found | {"card": found["card"] | {"issued": found["card"]["issued"] + 1}}
+        )
+        report("source reports another card time", await attempt(auth, world), MISMATCH)
+        chain.tamper, world.bots = None, {BOT, "other-bot"}
+        report("host returns another bot's card: the reader refuses",
+               await attempt(auth, world, card_with={"bot": "other-bot"}), "source refused")  # fmt: skip
+        world.bots = {BOT}
 
-        print("== C. not a plain account reply from the owner")
+        print("== C. only the owner's first direct reply, as a plain account reply")
         for label, want, kwargs in (
+            ("another account replies first, then the owner's 核准", "source refused",
+             {"first": {"text": "核准", "authorUserId": "someone-else"}}),
+            ("ZoZo replies to its own card first, then the owner's 核准", "source refused",
+             {"first": {"text": "核准", "bot": BOT}}),
+            ("the owner's first reply is 不要, then 核准", "rejected", {"first": {"text": "不要"}}),
             ("ZoZo (bot) replies 核准 itself", "source refused", {"reply_with": {"bot": BOT}}),
             ("API post on the owner's account: signer refuses", "signer refused", {"reply_with": {"api": True}}),
             ("another account replies", "source refused", {"reply_with": {"authorUserId": "someone-else"}}),
@@ -433,40 +639,53 @@ async def matrix(root):
             ("reply sent from a call (call: nonce with callId)", "source refused",
              {"reply_with": {"clientNonce": f"call:c1:{uuid.uuid4()}", "payload": {"callId": "c1"}}}),
             ("plain reply without a quote is still accepted", "approved", {"reply_with": {"quote": False}}),
-            ("reply with extra text", PHRASE, {"reply": "核准，但先等等"}),
-            ("refusal reply", PHRASE, {"reply": "不要"}),
+            ("reply with extra text rejects", "rejected", {"reply": "核准，但先等等"}),
+            ("refusal reply rejects", "rejected", {"reply": "不要"}),
             ("card from another bot", "source refused", {"card_with": {"bot": "other-bot"}}),
             ("parent is the owner's own message", "source refused", {"card_with": {"bot": None}}),
-            ("card that is itself a reply", "source refused", {"card_with": {"replyToMessageId": card_a}}),
+            ("card that is itself a reply", "source refused", {"card_with": {"replyToMessageId": a["card"]}}),
             ("root card carrying a reply preview", "source refused",
              {"card_with": {"payload": {"replyPreview": {"role": "user", "text": "x"}}}}),
         ):  # fmt: skip
             report(label, await attempt(auth, world, **kwargs), want)
+        case = await prepared(auth, world, reply="不要")
+        report(
+            "refusal: submit reads rejected",
+            await outcome(auth.submit(case["id"], case["text"])),
+            "rejected",
+        )
+        report(
+            "refusal: decision reads rejected", await decided(auth, case), "rejected"
+        )
+        world.post(
+            "msg-" + uuid.uuid4().hex[:8],
+            "核准",
+            case["issued_at"],
+            parent=case["card"],
+        )
+        report("a later 核准 cannot reopen it",
+               await outcome(auth.submit(case["id"], case["text"])), "request is rejected")  # fmt: skip
+        report("the rejection is final", await decided(auth, case), "rejected")
         chain.signer = loose
         report("API post signed without policy: verifier refuses",
                await attempt(auth, world, reply_with={"api": True}), "verify_statement refused")  # fmt: skip
         chain.signer = signer
-        request, _, answer = prepared(auth, world)
-        world.edit(answer)
+        case = await prepared(auth, world)
+        world.edit(case["answer"])
         report(
             "edited reply",
-            await outcome(auth.submit(request["id"], answer)),
+            await outcome(auth.submit(case["id"], case["text"])),
             "source refused",
         )
-        world.records[answer]["history"].pop()
-        world.records[answer]["active"] = False
+        world.records[case["answer"]]["history"].pop()
+        world.records[case["answer"]]["active"] = False
         report(
             "deleted reply",
-            await outcome(auth.submit(request["id"], answer)),
+            await outcome(auth.submit(case["id"], case["text"])),
             "source refused",
         )
 
         print("== D. time, revocation, forgery, relay failures")
-
-        async def revoke(statement):
-            proof = seal(keys["owner"], "revoke", {"sid": statement["body"]["sid"]})
-            await run(signer.revoke, proof)
-
         for label, hook in (
             ("reply edited after signing", lambda st: world.edit(st["body"]["source"]["body"]["id"])),
             ("card edited after signing", lambda st: world.edit(st["body"]["source"]["body"]["context"]["replyTo"])),
@@ -493,38 +712,75 @@ async def matrix(root):
             "verify_statement refused",
         )
         signer.clock, clock.shift = lambda: int(time.time()), 0
-        request, _, answer = prepared(auth, world, ttl=60)
+        case = await prepared(auth, world, ttl=60)
         clock.shift = 61
+        report("reply submitted after the request expired",
+               await outcome(auth.submit(case["id"], case["text"])), "request expired")  # fmt: skip
         report(
-            "reply submitted after the request expired",
-            await outcome(auth.submit(request["id"], answer)),
-            "request expired",
-        )
-        report(
-            "decision after the request expired",
-            ruling(auth.decision, request["id"], **REQUEST),
-            "request expired",
+            "decision after the request expired", await decided(auth, case), "expired"
         )
         clock.shift = 0
-        request, _, answer = prepared(auth, world)
+        case = await prepared(auth, world)
         clock.shift = 301
         report("submission later than 300 s after the reply",
-               await outcome(auth.submit(request["id"], answer)), "statement outside its 300 s window")  # fmt: skip
+               await outcome(auth.submit(case["id"], case["text"])), "statement outside its 300 s window")  # fmt: skip
         clock.shift = 0
-        request, _, answer = prepared(auth, world)
+        case = await prepared(auth, world)
         for hop, reason in (("source", "source refused"), ("status", "signer status unavailable"),
                             ("verifier", "verifier unavailable")):  # fmt: skip
             chain.down = {hop}
             report(
                 f"{hop} relay down denies",
-                await outcome(auth.submit(request["id"], answer)),
+                await outcome(auth.submit(case["id"], case["text"])),
                 reason,
             )
         chain.down = set()
-        await auth.submit(request["id"], answer)
+        await auth.submit(case["id"], case["text"])
         report(
             "after relay failures the request is still usable",
-            ruling(auth.decision, request["id"], **REQUEST),
+            await decided(auth, case),
+            "approved",
+        )
+
+        print("== D2. decision re-checks the source and the signer")
+        for label, want, change in (
+            ("reply edited after approval", "invalidated", lambda c: world.edit(c["answer"])),
+            ("card edited after approval", "invalidated", lambda c: world.edit(c["card"])),
+            ("reply deleted after approval", "invalidated", lambda c: world.records[c["answer"]].update(active=False)),
+            ("statement revoked by the owner after approval", "revoked", lambda c: revoke(chain.last)),
+        ):  # fmt: skip
+            case = await approved(auth, world)
+            if (done := change(case)) is not None:
+                await done
+            report(label, await decided(auth, case), want)
+            report(f"{label}: repeated decision", await decided(auth, case), want)
+        case = await approved(auth, world, ttl=60)
+        clock.shift = 61
+        report(
+            "approval not taken before expiry reads expired",
+            await decided(auth, case),
+            "expired",
+        )
+        clock.shift = 0
+        report("expired stays expired", await decided(auth, case), "expired")
+        case = await approved(auth, world)
+        for hop in ("current", "status"):
+            chain.down = {hop}
+            report(
+                f"{hop} down at decision reads unavailable",
+                await decided(auth, case),
+                "unavailable",
+            )
+        chain.down, chain.signer = set(), forged
+        report(
+            "status sealed by an unpinned signer reads unavailable",
+            await decided(auth, case),
+            "unavailable",
+        )
+        chain.signer = signer
+        report(
+            "after the outage the approval is taken",
+            await decided(auth, case),
             "approved",
         )
 
@@ -550,11 +806,7 @@ async def matrix(root):
         )
         for label, fields in (("card of 501 units refused at open", sized(501)),
                               ("emoji counts as two units (500 code points, 501 units)", sized(501, "😀"))):  # fmt: skip
-            try:
-                auth.open(1800, **fields)
-                report(label, "opened", "card text too long")
-            except Denied as error:
-                report(label, str(error), "card text too long")
+            report(label, await code(auth.open(1800, **fresh(fields))), "card_too_long")
 
         print("== G2/G3. ref index and account-only ledger")
         unknown = {k: token_hex(32) for k in ("sid", "ref", "challenge")}
@@ -605,9 +857,29 @@ async def matrix(root):
     print(f"matrix: {sum(results)}/{len(results)} PASS")
 
 
+def rakazo(secret, hooks):
+    """Rakazo's inbound bot webhook: bearer key, Idempotency-Key, `ignored` when no routine starts."""
+
+    async def webhook(request):
+        hooks["calls"].append((dict(request.headers), await request.json()))
+        if (
+            request.headers.get("authorization")
+            != "Bearer " + secret.read_text().strip()
+        ):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return JSONResponse(
+            {"ok": True} | ({"ignored": True} if hooks["ignored"] else {})
+        )
+
+    return Starlette(
+        routes=[Route(f"/api/v1/bots/{BOT}/webhook", webhook, methods=["POST"])]
+    )
+
+
 async def production(root):
-    """Production chain over mTLS, socket activation, verifier subprocess and HTTPS MCP roles."""
+    """Production chain over HTTPS webhook, mTLS, socket activation, verifier subprocess and MCP roles."""
     keys = {k: Ed25519PrivateKey.generate() for k in ("source", "signer", "owner")}
+    pinned = {k: keys[k].public_key() for k in ("source", "signer")}
     service, _, reader = setup(root, keys)
     world = World()
     sides = {}
@@ -625,6 +897,10 @@ async def production(root):
     trust = ssl.create_default_context(cafile=str(root / "server.pem"))
     tokens = {role: token_hex(32) for role in ("zloop", "zozo")}
     auth = {role: sha256(value.encode()).hexdigest() for role, value in tokens.items()}
+    secret = root / "webhook.key"
+    secret.write_text(token_urlsafe(32) + "\n")
+    secret.chmod(0o600)
+    hooks = {"calls": [], "ignored": False}
     async with (
         unix(root / "host.sock", provider(world)),
         await serve_source(sides["source"]) as remote,
@@ -634,13 +910,24 @@ async def production(root):
         sign = str(root / "sign.sock")
         current = relay | {"current": str(root / "current.sock")}
         async with await serve_current(current), activation(service, sign):
-            chain = Chain(relay, sign, root / "verifier.json")
-            authorizer = Authorizer(root / "authorizer.db", CARD_SCOPE, chain)
-            with socket.socket() as sock:
+            with socket.socket() as hook_sock, socket.socket() as sock:
+                hook_sock.bind(("127.0.0.1", 0))
                 sock.bind(("127.0.0.1", 0))
+                hook = {
+                    "url": f"https://127.0.0.1:{hook_sock.getsockname()[1]}/api/v1/bots/{BOT}/webhook",
+                    "secret": str(secret),
+                    "ca": str(root / "server.pem"),
+                }
+                chain = Chain(relay, sign, root / "verifier.json", hook)
+                authorizer = Authorizer(
+                    root / "authorizer.db", CARD_SCOPE, pinned, chain
+                )
                 host = "127.0.0.1:" + str(sock.getsockname()[1])
                 url = "https://" + host + "/mcp"
-                async with https(root, build(authorizer, host, auth), sock):
+                async with (
+                    https(root, rakazo(secret, hooks), hook_sock),
+                    https(root, build(authorizer, host, auth), sock),
+                ):
                     async with httpx.AsyncClient(verify=trust, trust_env=False) as http:
                         for headers in (
                             {},
@@ -653,55 +940,129 @@ async def production(root):
                         client(url, tokens["zloop"], trust) as zloop,
                         client(url, tokens["zozo"], trust) as zozo,
                     ):
-                        await roles(zloop, zozo, world)
+                        await roles(zloop, zozo, world, hooks, secret)
     print(
-        "PASS production chain: mTLS card proofs, ref-indexed live status, socket-activated "
-        "account-only signer, verifier subprocess, HTTPS roles, edit and API denial"
+        "PASS production chain: webhook over HTTPS, mTLS card lookup, ref-indexed live re-check, "
+        "socket-activated account-only signer, verifier subprocess, HTTPS roles and error codes"
     )
 
 
-async def roles(zloop, zozo, world):
+async def roles(zloop, zozo, world, hooks, secret):
     async def tools(session):
         return {t.name for t in (await session.list_tools()).tools}
 
     assert await tools(zloop) == {"open", "decision"}
-    assert await tools(zozo) == {"card", "posted", "submit"}
+    assert await tools(zozo) == {"card", "submit"}
 
     async def call(session, name, ok=True, **args):
         result = await session.call_tool(name, args)
         assert result.isError is (not ok), (name, result)
-        return json.loads(result.content[0].text) if ok else None
+        text = result.content[0].text
+        return json.loads(text) if ok else text
 
-    async def posted(rid, card, at):
+    async def posted(rid, card):
         text = (await call(zozo, "card", request=rid))["text"]
-        world.post(card, text, at, bot=BOT)
-        await call(zozo, "posted", request=rid, message=card, created=iso(at))
+        world.post(card, text, int(time.time()), bot=BOT)
+        return text
 
-    rid = (await call(zloop, "open", ttl=600, **REQUEST))["id"]
-    await call(zozo, "open", False, ttl=600, **REQUEST)
-    await call(zozo, "decision", False, request=rid, **REQUEST)
-    await call(zloop, "card", False, request=rid)
-    now = int(time.time())
-    await call(zloop, "posted", False, request=rid, message="card-1", created=iso(now))
-    await posted(rid, "card-1", now)
-    await call(zloop, "submit", False, request=rid, reply="msg-1")
-    assert (await call(zloop, "decision", request=rid, **REQUEST))["state"] == "pending"
-    world.post("msg-1", "核准", now, parent="card-1")
-    assert (await call(zozo, "submit", request=rid, reply="msg-1"))[
-        "state"
-    ] == "approved"
-    await call(zloop, "decision", False, request=rid, **REQUEST | {"revision": "x"})
-    decided = await call(zloop, "decision", request=rid, **REQUEST)
-    assert (decided["state"], decided["origin"]) == ("approved", "account-only")
-    await call(zloop, "decision", False, request=rid, **REQUEST)
-    rid = (await call(zloop, "open", ttl=600, **REQUEST))["id"]
-    await posted(rid, "card-2", now)
-    world.post("msg-2", "核准", now, parent="card-2")
-    world.edit("msg-2")
-    await call(zozo, "submit", False, request=rid, reply="msg-2")
-    world.post("msg-3", "核准", now, parent="card-2", api=True)
-    await call(zozo, "submit", False, request=rid, reply="msg-3")
-    assert (await call(zloop, "decision", request=rid, **REQUEST))["state"] == "pending"
+    fields = REQUEST | {"zloop_run": "zloop-run-p001", "target": EFFORTS}
+    opened = await call(zloop, "open", ttl=600, **fields)
+    rid = opened["id"]
+    headers, body = hooks["calls"][-1]
+    assert (opened["reused"], opened["notified"]) == (False, True)
+    assert body == {"event": "zloop-card", "request": rid}
+    assert headers["authorization"] == "Bearer " + secret.read_text().strip()
+    assert headers["idempotency-key"] == "zloop-card-" + rid
+    again = await call(zloop, "open", ttl=600, **fields)
+    assert (again["id"], again["reused"], len(hooks["calls"])) == (rid, True, 1)
+    assert await call(zozo, "open", False, ttl=600, **fields) == "DENIED"
+    assert await call(zozo, "decision", False, request=rid, **fields) == "DENIED"
+    assert await call(zloop, "card", False, request=rid) == "invalid_arguments"
+    assert (
+        await call(zloop, "submit", False, request=rid, card="x") == "invalid_arguments"
+    )
+    assert await call(zloop, "open", False, ttl=3601, **fields) == "invalid_arguments"
+    assert (
+        await call(zloop, "open", False, ttl=600, **fields | {"target": [1]})
+        == "invalid_arguments"
+    )
+    assert (
+        await call(zloop, "decision", False, request=token_hex(16), **fields)
+        == "unknown_request"
+    )
+    assert (
+        await call(zloop, "decision", False, request="x", **fields) == "unknown_request"
+    )
+    big = REQUEST | {"zloop_run": "zloop-run-p009", "card": "/" + "c" * 255}
+    big |= {"target": "t" * 256, "revision": "r" * 256}
+    assert await call(zloop, "open", False, ttl=600, **big) == "card_too_long"
+    text = await posted(rid, "card-1")
+    assert await call(zozo, "submit", False, request=rid, card=text) == "DENIED"
+    assert (await call(zloop, "decision", request=rid, **fields))[
+        "decision"
+    ] == "pending"
+    world.post("msg-1", "核准", int(time.time()), parent="card-1")
+    assert await call(zozo, "submit", False, request=rid, card=text + " ") == "DENIED"
+    assert await call(zozo, "submit", request=rid, card=text) == {
+        "state": "approved",
+        "request": rid,
+    }
+    changed = fields | {"revision": "rev-0099"}
+    assert (await call(zloop, "decision", request=rid, **changed))[
+        "decision"
+    ] == "mismatch"
+    decided = await call(zloop, "decision", request=rid, **fields)
+    assert set(decided) == {
+        "request",
+        "decision",
+        "statement",
+        "origin",
+        "human_presence_proved",
+    }
+    assert (
+        decided["decision"],
+        decided["origin"],
+        decided["human_presence_proved"],
+    ) == (
+        "approved",
+        "account-only",
+        False,
+    )
+    assert await call(zloop, "decision", request=rid, **fields) == {
+        "request": rid,
+        "decision": "consumed",
+    }
+    for n, change in ((2, "edit"), (3, "api")):
+        fields = REQUEST | {"zloop_run": f"zloop-run-p00{n}", "target": None}
+        rid = (await call(zloop, "open", ttl=600, **fields))["id"]
+        text = await posted(rid, f"card-{n}")
+        world.post(
+            f"msg-{n}",
+            "核准",
+            int(time.time()),
+            parent=f"card-{n}",
+            api=change == "api",
+        )
+        if change == "edit":
+            world.edit(f"msg-{n}")
+        assert await call(zozo, "submit", False, request=rid, card=text) == "DENIED"
+        assert (await call(zloop, "decision", request=rid, **fields))[
+            "decision"
+        ] == "pending"
+    fields = REQUEST | {"zloop_run": "zloop-run-p004"}
+    hooks["ignored"] = True
+    quiet = await call(zloop, "open", ttl=600, **fields)
+    assert quiet["notified"] is False
+    hooks["ignored"] = False
+    secret.chmod(0o644)
+    assert (await call(zloop, "open", ttl=600, **fields))["notified"] is False
+    secret.chmod(0o600)
+    retried = await call(zloop, "open", ttl=600, **fields)
+    assert (retried["id"], retried["reused"], retried["notified"]) == (
+        quiet["id"],
+        True,
+        True,
+    )
 
 
 if __name__ == "__main__":

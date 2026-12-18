@@ -1,4 +1,5 @@
 // Host side only. The client must enforce read-only access, row scope and content decoding.
+import { createHash } from "node:crypto";
 import { createServer } from "node:net";
 import { lstatSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
@@ -207,10 +208,19 @@ function serve(respond) {
 }
 
 const ID = /^[A-Za-z0-9_-]{1,192}$/;
+const LOOKUP_LIMIT = 200;
+
+// SHA-256 of a message's only text block, or null for any other block shape.
+function cardDigest(blocks) {
+  if (!Array.isArray(blocks) || blocks.length !== 1) return null;
+  const [block] = blocks;
+  if (block?.kind !== "text" || typeof block.text !== "string") return null;
+  return createHash("sha256").update(block.text, "utf8").digest("hex");
+}
 
 // Card mode: one long-lived host process, scoped to one thread, bot and account. The thread is a group
-// with the bot as member, or (group null) the account's direct thread with the bot. Each query names
-// a root card posted by that bot and the account's direct reply to it.
+// with the bot as member, or (group null) the account's direct thread with the bot. A lookup finds the
+// bot's root card by its text and the first direct reply to it; a re-read names that card and reply.
 export async function resolveCardScope(client, locator, subject) {
   const { space, group, bot } = locator;
   if (
@@ -250,25 +260,75 @@ export function createCardProvider(pins, client, authorize) {
   ) {
     throw new Error("Incomplete source scope");
   }
+  // "card" re-reads one known card and reply. "lookup" finds the bot's root card in a time window
+  // by its text digest and takes the first direct reply to it, whoever wrote it: only that one counts.
   async function respond(query) {
     const { challenge, mode, locator } = query;
-    const { parent, reply } = locator ?? {};
     if (
       !isDeepStrictEqual(query, { challenge, mode, scope, locator }) ||
-      !isDeepStrictEqual(locator, { parent, reply }) ||
-      mode !== "card" ||
       typeof challenge !== "string" ||
-      !/^[0-9a-f]{64}$/.test(challenge) ||
-      ![parent, reply].every((v) => typeof v === "string" && ID.test(v)) ||
-      parent === reply
+      !/^[0-9a-f]{64}$/.test(challenge)
     )
       throw new Error("Invalid scope");
-    const target = Object.freeze({ ...scope, parent, reply });
+    let target;
+    if (mode === "card") {
+      const { parent, reply } = locator ?? {};
+      if (
+        !isDeepStrictEqual(locator, { parent, reply }) ||
+        ![parent, reply].every((v) => typeof v === "string" && ID.test(v)) ||
+        parent === reply
+      )
+        throw new Error("Invalid scope");
+      target = Object.freeze({ ...scope, parent, reply });
+    } else if (mode === "lookup") {
+      const { digest, after, before } = locator ?? {};
+      if (
+        !isDeepStrictEqual(locator, { digest, after, before }) ||
+        typeof digest !== "string" ||
+        !/^[0-9a-f]{64}$/.test(digest) ||
+        !Number.isSafeInteger(after) ||
+        !Number.isSafeInteger(before) ||
+        !(after > 0 && after < before && before <= after + 3600)
+      )
+        throw new Error("Invalid scope");
+      target = Object.freeze({ ...scope, digest, after, before });
+    } else throw new Error("Invalid scope");
     return client.$transaction(
       async (tx) => {
         const access = await authorize(tx, target, mode);
         if (access.authorized !== true || access.historyComplete !== true)
           throw new Error("Denied");
+        let { parent, reply } = target;
+        if (mode === "lookup") {
+          const candidates = await tx.message.findMany({
+            where: {
+              threadId: thread,
+              role: "bot",
+              botId: bot,
+              authorUserId: null,
+              replyToMessageId: null,
+              createdAt: {
+                gte: new Date(target.after * 1000),
+                lt: new Date(target.before * 1000),
+              },
+              thread: threadWhere(scope),
+            },
+            select: { id: true, blocks: true },
+            orderBy: { seq: "asc" },
+            take: LOOKUP_LIMIT + 1,
+          });
+          if (candidates.length > LOOKUP_LIMIT) throw new Error("Too many bot messages");
+          const cards = candidates.filter((m) => cardDigest(m.blocks) === target.digest);
+          if (cards.length !== 1) throw new Error("No single card");
+          parent = cards[0].id;
+          const first = await tx.message.findFirst({
+            where: { threadId: thread, replyToMessageId: parent, thread: threadWhere(scope) },
+            orderBy: { seq: "asc" },
+            select: { id: true },
+          });
+          if (!first) throw new Error("No reply");
+          reply = first.id;
+        }
         const records = [
           await readRecord(tx, scope, parent, {
             authorUserId: null,
@@ -283,7 +343,7 @@ export function createCardProvider(pins, client, authorize) {
             replyToMessageId: parent,
           }),
         ];
-        await checkRecords(tx, scope, target, access, records);
+        await checkRecords(tx, scope, { ...scope, parent, reply }, access, records);
         return { challenge, records };
       },
       { isolationLevel: "RepeatableRead", timeout: 1100, maxWait: 150 },

@@ -137,14 +137,19 @@ class RakazoSource:
             if self.card_bot is None:
                 original = _account_body(record, **self.scope)
             else:
-                scope = {
-                    k: self.scope[k] for k in ("issuer", "conversation", "audience")
-                }
-                original = card_body(record, bot=self.card_bot, **scope)
+                original = self.card(parent)
             require(original["issued"] <= body["issued"])
             body["context"].update(replyTo=parent, parentDigest=digest(original))
         validate(body)
         return body
+
+    def card(self, mid):
+        """The designated bot's root card as digest input. It is never signed itself."""
+        require(self.card_bot is not None)
+        record = self._message(mid)
+        require(record["replyToMessageId"] is None)
+        scope = {k: self.scope[k] for k in ("issuer", "conversation", "audience")}
+        return card_body(record, bot=self.card_bot, **scope)
 
     def proof(self, mid):
         return seal(self.key, "source", self.body(mid))

@@ -1,20 +1,24 @@
 """HTTPS MCP edge of the authorizer. Each bearer token maps to one role and only that role's tools.
 
-zloop: open, decision. ZoZo: card, posted, submit. The process holds the relay client identity for
-source proofs and the signer socket; it holds no source, signer or owner key.
+zloop: open, decision. ZoZo: card, submit. The process holds the relay client identity, the signer socket
+and the Rakazo webhook key for the card routine; it holds no source, signer or owner key.
+The wire contract for zloop is docs/authorizer-interface.md.
 """
 
 import inspect
 import json
 import os
 import re
+import ssl
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
 from secrets import compare_digest
 
+import httpx
 import uvicorn
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp.server.lowlevel import Server
@@ -26,53 +30,78 @@ from starlette.routing import Route
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ztatement.authorizer.service import FIELDS, ID, Authorizer
+from ztatement.authorizer.service import FIELDS, ID, MAX_TTL, Authorizer, Denied
 from ztatement.mcp.central import signer_call
 from ztatement.mcp.project_verify import project_pins
 from ztatement.source.source_relay import exchange
 from ztatement.statements import require
 
 VERIFIER = Path(__file__).resolve().parents[1] / "mcp/project_verify.py"
-TEXT = {"type": "string", "maxLength": 256}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 256}
+TARGET = {"type": ["string", "object", "null"]}
 REQUEST = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
-MESSAGE = {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,192}$"}
+SCOPE = {k: TARGET if k == "target" else TEXT for k in FIELDS}
 TOOLS = {
     "zloop": {
         "open": (
-            "Register one authorization request. Returns its id and the expiry.",
-            {**{k: TEXT for k in FIELDS}, "ttl": {"type": "integer", "minimum": 1}},
+            "Register one authorization request, or return the pending one for the same scope.",
+            {**SCOPE, "ttl": {"type": "integer", "minimum": 1, "maximum": MAX_TTL}},
         ),
         "decision": (
-            "Take the decision for the exact request. Approved is returned once.",
-            {"request": REQUEST, **{k: TEXT for k in FIELDS}},
+            "The decision for the exact request and scope. Approved is returned once.",
+            {"request": REQUEST, **SCOPE},
         ),
     },
     "zozo": {
-        "card": ("Get the card text to post in Rakazo.", {"request": REQUEST}),
-        "posted": (
-            "Report the posted card's Rakazo message id and createdAt.",
-            {"request": REQUEST, "message": MESSAGE, "created": {"type": "string"}},
+        "card": (
+            "Get the exact card text to post with message_user.",
+            {"request": REQUEST},
         ),
         "submit": (
-            "Name the owner's Rakazo reply to the card. Grants nothing by itself.",
-            {"request": REQUEST, "reply": MESSAGE},
+            "After the owner replies to the card, copy its text back. Grants nothing by itself.",
+            {"request": REQUEST, "card": {"type": "string", "maxLength": 4096}},
         ),
     },
 }
 
 
 class Chain:
-    """Production hops: mTLS source relay, socket-activated signer, pinned verifier subprocess."""
+    """Production hops: Rakazo webhook, mTLS source relay, socket-activated signer, pinned verifier."""
 
-    def __init__(self, relay, signer, pins):
-        self.relay, self.signer, self.pins = relay, signer, pins
+    def __init__(self, relay, signer, pins, webhook=None):
+        self.relay, self.signer, self.pins, self.webhook = relay, signer, pins, webhook
 
-    async def proofs(self, card, reply):
-        result = await exchange(
-            self.relay, {"op": "proofs", "parent": card, "reply": reply}
+    async def notify(self, request):
+        """Start the bot's card routine through its Rakazo inbound webhook."""
+        hook = self.webhook
+        key = Path(hook["secret"])
+        info = key.lstat()
+        require(key.is_absolute() and key.is_file() and not info.st_mode & 0o077)
+        trust = ssl.create_default_context(cafile=hook.get("ca"))
+        async with httpx.AsyncClient(timeout=5, verify=trust, trust_env=False) as http:
+            response = await http.post(
+                hook["url"],
+                json={"event": "zloop-card", "request": request},
+                headers={
+                    "Authorization": "Bearer " + key.read_text().strip(),
+                    "Idempotency-Key": "zloop-card-" + request,
+                },
+            )
+        require(response.status_code == 200)
+        # Rakazo accepts but ignores a delivery that starts no routine.
+        require(response.json().get("ignored") is not True)
+
+    async def lookup(self, digest, after, before):
+        query = {"op": "card", "digest": digest, "after": after, "before": before}
+        result = await exchange(self.relay, query)
+        require(type(result) is dict and set(result) == {"source", "card"})
+        require(type(result["card"]) is dict)
+        return result
+
+    async def current(self, ref, sid, challenge):
+        return await exchange(
+            self.relay, {"ref": ref, "sid": sid, "challenge": challenge}
         )
-        require(type(result) is dict and set(result) == {"source"})
-        return result["source"]
 
     async def sign(self, proof):
         return await signer_call(self.signer, "sign", {"proof": {"source": proof}})
@@ -103,7 +132,8 @@ class Chain:
             yield verify
 
 
-def role_server(authorizer, tools):
+def role_server(authorizer, tools, codes):
+    """codes: tell the caller why a call failed (zloop); otherwise every failure reads DENIED."""
     server = Server("authorizer")
 
     @server.list_tools()
@@ -122,19 +152,24 @@ def role_server(authorizer, tools):
             for name, (description, properties) in tools.items()
         ]
 
-    @server.call_tool()
+    # The service checks every argument itself, so a schema error reads like any other refusal.
+    @server.call_tool(validate_input=False)
     async def call(name, arguments):
         try:
-            require(name in tools and set(arguments) == set(tools[name][1]))
+            if name not in tools or set(arguments) != set(tools[name][1]):
+                raise Denied("arguments", "invalid_arguments")
             out = getattr(authorizer, name)(**arguments)
             if inspect.isawaitable(out):
                 out = await out
             return [
                 types.TextContent(type="text", text=json.dumps(out, ensure_ascii=False))
             ]
-        except Exception:  # noqa: BLE001 - no request, message or host details at this boundary
+        except Exception as error:  # noqa: BLE001 - only a wire code crosses this boundary
+            code = "DENIED"
+            if codes:
+                code = error.code if isinstance(error, Denied) else "unavailable"
             return types.CallToolResult(
-                isError=True, content=[types.TextContent(type="text", text="DENIED")]
+                isError=True, content=[types.TextContent(type="text", text=code)]
             )
 
     return server
@@ -146,7 +181,7 @@ def build(authorizer, host, auth, peers=None):
     require(peers is None or set(peers) == set(auth))
     managers = {
         role: StreamableHTTPSessionManager(
-            role_server(authorizer, TOOLS[role]),
+            role_server(authorizer, TOOLS[role], codes=role == "zloop"),
             stateless=True,
             json_response=True,
             max_request_body_size=16384,
@@ -206,6 +241,7 @@ def load(path):
         "bot",
         "signer",
         "relay",
+        "webhook",
     }
     require(keys <= set(config) <= keys | {"peers"})
     verifier = Path(config["verifier"])
@@ -217,11 +253,21 @@ def load(path):
     relay = config["relay"]
     require(set(relay) == {"host", "port", "ca", "cert", "key", "peer"})
     require(re.fullmatch("[0-9a-f]{64}", relay["peer"]))
+    webhook = config["webhook"]
+    require({"url", "secret"} <= set(webhook) <= {"url", "secret", "ca"})
+    require(
+        webhook["url"].startswith("https://") and Path(webhook["secret"]).is_absolute()
+    )
     scope = {k: pins[k] for k in ("issuer", "conversation", "audience")}
+    keys = {
+        k: Ed25519PublicKey.from_public_bytes(bytes.fromhex(pins[k]))
+        for k in ("source", "signer")
+    }
     authorizer = Authorizer(
         Path(config["state"]),
         scope | {"bot": config["bot"]},
-        Chain(relay, config["signer"], verifier),
+        keys,
+        Chain(relay, config["signer"], verifier, webhook),
     )
     app = build(authorizer, config["host"], config["auth"], config.get("peers"))
     return config, app

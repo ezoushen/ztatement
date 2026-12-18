@@ -7,6 +7,7 @@ import socket
 import sqlite3
 import stat
 import sys
+from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex
 
@@ -65,8 +66,9 @@ def source_key(config):
 
 
 def handle_cards(config, query):
-    """Each request names one reply to a root card by the scoped bot. The index lets status re-read it.
+    """Find the scoped bot's root card by its text digest and sign the first direct reply to it.
 
+    The index maps each signed ref to its card and reply so that status re-reads exactly that pair.
     A null group scopes the account's direct thread with the bot.
     """
     scope = config["scope"]
@@ -80,11 +82,13 @@ def handle_cards(config, query):
     )
     index = Path(config["index"])
     require(index.is_absolute() and type(query) is dict)
-    proofs = set(query) == {"op", "parent", "reply"} and query["op"] == "proofs"
-    if proofs:
-        pair = (query["parent"], query["reply"])
-        require(all(isinstance(v, str) and re.fullmatch(ID, v) for v in pair))
-        require(pair[0] != pair[1])
+    lookup = set(query) == {"op", "digest", "after", "before"} and query["op"] == "card"
+    if lookup:
+        after, before = query["after"], query["before"]
+        require(type(query["digest"]) is str)
+        require(re.fullmatch("[0-9a-f]{64}", query["digest"]))
+        require(type(after) is int and type(before) is int)
+        require(0 < after < before <= after + 3600)
     else:
         require(set(query) == {"sid", "ref", "challenge"})
         require(
@@ -95,12 +99,14 @@ def handle_cards(config, query):
         )
     key = source_key(config)
 
-    def bridge(parent, reply):
+    def bridge(parent, reply, records=None):
         def read(space, thread, mid):
             locator = {"parent": parent, "reply": reply}
-            snapshot = project_snapshot(
-                fetch(config["provider"], scope, "card", locator), reply
-            )
+            if records is None:
+                found = fetch(config["provider"], scope, "card", locator)
+            else:
+                found = records
+            snapshot = project_snapshot(found, reply)
             card, child = snapshot[parent][0], snapshot[reply][0]
             require(card["replyToMessageId"] is None)
             require(child["replyToMessageId"] == parent and child["seq"] > card["seq"])
@@ -123,14 +129,23 @@ def handle_cards(config, query):
         db.execute(
             "CREATE TABLE IF NOT EXISTS refs(ref TEXT PRIMARY KEY, parent TEXT NOT NULL, reply TEXT NOT NULL)"
         )
-        lookup = "SELECT parent, reply FROM refs WHERE ref=?"
-        if proofs:
-            proof = bridge(*pair).proof()
+        indexed = "SELECT parent, reply FROM refs WHERE ref=?"
+        if lookup:
+            window = {k: query[k] for k in ("digest", "after", "before")}
+            records = fetch(config["provider"], scope, "lookup", window)
+            require(type(records) is list and len(records) == 2)
+            pair = tuple(record["message"]["id"] for record in records)
+            require(all(isinstance(v, str) and re.fullmatch(ID, v) for v in pair))
+            require(pair[0] != pair[1])
+            messages = bridge(*pair, records).messages()
+            proof, card = messages.proof(pair[1]), messages.card(pair[0])
+            require(sha256(card["text"].encode()).hexdigest() == query["digest"])
+            require(after <= card["issued"] < before)
             ref = reference(proof["body"])
             db.execute("INSERT OR IGNORE INTO refs VALUES(?,?,?)", (ref, *pair))
-            require(db.execute(lookup, (ref,)).fetchone() == pair)
-            return {"source": proof}
-        found = db.execute(lookup, (query["ref"],)).fetchone()
+            require(db.execute(indexed, (ref,)).fetchone() == pair)
+            return {"source": proof, "card": card}
+        found = db.execute(indexed, (query["ref"],)).fetchone()
         if found is None:
             return seal(key, "current", query | {"active": False})
         return bridge(*found).status(query)

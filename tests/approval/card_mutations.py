@@ -27,16 +27,43 @@ MUTANTS = [
     (
         "approval phrase",
         SERVICE,
-        'if body["text"] != APPROVE:',
-        "if False:",
+        'final = "approved" if body["text"] == APPROVE else "rejected"',
+        'final = "approved"',
     ),
     (
         "decision field match",
         SERVICE,
-        (
-            "if set(expected) != set(FIELDS) or any(\n"
-            "            stored[k] != expected[k] for k in FIELDS\n        ):"
-        ),
+        "if digest(fields) != digest({k: stored[k] for k in FIELDS}):",
+        "if False:",
+    ),
+    (
+        "card text copied back must match the request",
+        SERVICE,
+        "if card != text:",
+        "if False:",
+    ),
+    (
+        "decision re-checks source and signer",
+        SERVICE,
+        "if not source or not signer:",
+        "if False:",
+    ),
+    (
+        "edited or deleted source reads invalidated, not revoked",
+        SERVICE,
+        'final = "invalidated" if not source else "revoked"',
+        'final = "revoked"',
+    ),
+    (
+        "pending request reused for the same scope",
+        SERVICE,
+        "\"AND state IN ('open', 'approved')\",",
+        "\"AND state IN ('none')\",",
+    ),
+    (
+        "expired request never reused",
+        SERVICE,
+        'if now >= request["expires_at"]:',
         "if False:",
     ),
     (
@@ -57,11 +84,7 @@ MUTANTS = [
     (
         "request window",
         SERVICE,
-        (
-            "if not (\n"
-            '            stored["issued_at"] <= card_created <= body["issued"] < stored["expires_at"]\n'
-            "        ):"
-        ),
+        'if not stored["issued_at"] <= created <= body["issued"] < stored["expires_at"]:',
         "if False:",
     ),
     (
@@ -146,6 +169,27 @@ MUTANTS = [
         "adapters/rakazo/rakazo_provider.mjs",
         "where: { ...threadWhere({ space, group, bot, subject }, mode), spaceId: space },",
         "where: { ...threadWhere({ space, group, bot, subject }), spaceId: space },",
+        NODE,
+    ),
+    (
+        "first direct reply from any author decides (Node)",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "where: { threadId: thread, replyToMessageId: parent, thread: threadWhere(scope) },",
+        "where: { threadId: thread, replyToMessageId: parent, authorUserId: scope.subject, thread: threadWhere(scope) },",
+        NODE,
+    ),
+    (
+        "exactly one card with the text (Node)",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "if (cards.length !== 1)",
+        "if (cards.length < 1)",
+        NODE,
+    ),
+    (
+        "lookup refuses more than 200 bot messages (Node)",
+        "adapters/rakazo/rakazo_provider.mjs",
+        'if (candidates.length > LOOKUP_LIMIT) throw new Error("Too many bot messages");',
+        "",
         NODE,
     ),
 ]
