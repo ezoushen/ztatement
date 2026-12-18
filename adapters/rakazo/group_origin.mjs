@@ -17,7 +17,7 @@ const { audience } = JSON.parse(readFileSync(new URL("../../ops/site.json", impo
 
 // The authority is installed by the origin after account verification. The
 // service cannot create or refresh it. Replacement requires a fresh process.
-export function authority(path, owner, space, reader) {
+export function authority(path, owner, space, reader, purpose = "group-observation") {
   function read() {
     const fd = openSync(
       path,
@@ -53,7 +53,9 @@ export function authority(path, owner, space, reader) {
     "validFrom",
     "wrappedKey",
   ]);
-  assert(grant.purpose === "group-observation" && grant.audience === audience);
+  assert(grant.purpose === purpose && grant.audience === audience);
+  // Only the Space observation grant has a supplemental direct-message start.
+  assert(purpose === "group-observation" || !Object.hasOwn(grant, "directFrom"));
   assert(grant.space === space && grant.reader === reader);
   assert(
     typeof grant.envelope === "string" && /^[a-f0-9]{64}$/.test(grant.envelope),
