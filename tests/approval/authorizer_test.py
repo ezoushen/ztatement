@@ -470,13 +470,19 @@ async def matrix(root):
         report("zloop takes the exact approved request once",
                (answer["decision"], answer["statement"], answer["origin"], answer["human_presence_proved"]),
                ("approved", digest(body), "account-only", False))  # fmt: skip
-        report(
-            "a repeated decision reads consumed", await decided(auth, case), "consumed"
-        )
+        consumed = answer | {"decision": "consumed"}
+        report("a repeated decision reads consumed and names the statement",
+               await auth.decision(case["id"], **case["fields"]), consumed)  # fmt: skip
         restarted = Authorizer(root / "authorizer.db", CARD_SCOPE, pinned, chain, clock)
+        report("still consumed after restart, with the same statement",
+               await restarted.decision(case["id"], **case["fields"]), consumed)  # fmt: skip
+        clock.shift = 2000
         report(
-            "still consumed after restart", await decided(restarted, case), "consumed"
-        )
+            "consumed after the deadline still names the statement (zloop checks expiry)",
+            await auth.decision(case["id"], **case["fields"]),
+            consumed,
+        )  # fmt: skip
+        clock.shift = 0
         report(
             "resubmission after restart refused",
             await outcome(restarted.submit(case["id"], case["text"])),
@@ -770,6 +776,31 @@ async def matrix(root):
                 await done
             report(label, await decided(auth, case), want)
             report(f"{label}: repeated decision", await decided(auth, case), want)
+        # A consumed request is re-checked too, so a lost approval is never recovered once dead.
+        for label, want, change in (
+            ("reply edited after consumption", "invalidated", lambda c: world.edit(c["answer"])),
+            ("statement revoked after consumption", "revoked", lambda c: revoke(chain.last)),
+        ):  # fmt: skip
+            case = await approved(auth, world)
+            await auth.decision(case["id"], **case["fields"])
+            if (done := change(case)) is not None:
+                await done
+            report(label, await decided(auth, case), want)
+            report(f"{label}: repeated decision", await decided(auth, case), want)
+        case = await approved(auth, world)
+        await auth.decision(case["id"], **case["fields"])
+        chain.down = {"current"}
+        report(
+            "source down at a consumed decision reads unavailable",
+            await decided(auth, case),
+            "unavailable",
+        )
+        chain.down = set()
+        report(
+            "after the outage it reads consumed again",
+            await decided(auth, case),
+            "consumed",
+        )
         case = await approved(auth, world, ttl=60)
         clock.shift = 61
         report(
@@ -1132,9 +1163,8 @@ async def roles(zloop, zozo, world, hooks, secret):
         "account-only",
         False,
     )
-    assert await call(zloop, "decision", request=rid, **fields) == {
-        "request": rid,
-        "decision": "consumed",
+    assert await call(zloop, "decision", request=rid, **fields) == decided | {
+        "decision": "consumed"
     }
     for n, change in ((2, "edit"), (3, "api")):
         fields = REQUEST | {"zloop_run": f"zloop-run-p00{n}", "target": None}

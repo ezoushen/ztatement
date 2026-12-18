@@ -172,6 +172,22 @@ MUTANTS = [
         NODE,
     ),
     (
+        "a consumed answer names its statement",
+        SERVICE,
+        '"statement": sid,',
+        '"statement": sid if state == "approved" else None,',
+    ),
+    (
+        "a consumed request is re-checked before its statement is named",
+        SERVICE,
+        'if state == "open":\n            return answer | {"decision": "pending"}\n',
+        (
+            'if state == "open":\n            return answer | {"decision": "pending"}\n'
+            '        if state == "consumed":\n'
+            '            return answer | {"decision": "consumed", "statement": sid}\n'
+        ),
+    ),
+    (
         "target integers limited to what RFC 8785 carries exactly",
         SERVICE,
         "or (type(value) is int and abs(value) <= SAFE_INTEGER)",

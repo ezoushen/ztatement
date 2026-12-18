@@ -32,7 +32,7 @@ ID = "[A-Za-z0-9_-]{1,192}"
 FIELD = "[^\x00-\x1f\x7f]{1,256}"
 KEY = "[A-Za-z0-9_-]{1,64}"
 SAFE_INTEGER = 2**53 - 1
-TERMINAL = ("consumed", "rejected", "expired", "revoked", "invalidated")
+TERMINAL = ("rejected", "expired", "revoked", "invalidated")
 
 
 class Denied(Exception):
@@ -205,7 +205,9 @@ class Authorizer:
             return answer | {"decision": "mismatch"}
         if state in TERMINAL:
             return answer | {"decision": state}
-        if self.clock() >= stored["expires_at"]:
+        # A consumed request names its statement, so zloop can tell its own lost approval from a
+        # replay. It is re-checked first: a statement revoked or edited since is never handed back.
+        if state != "consumed" and self.clock() >= stored["expires_at"]:
             self._transition(request, state, "expired")
             return answer | {"decision": "expired"}
         if state == "open":
@@ -218,11 +220,12 @@ class Authorizer:
         # The signer's status includes the source; an inactive source means edited or deleted.
         if not source or not signer:
             final = "invalidated" if not source else "revoked"
-            self._transition(request, "approved", final)
+            self._transition(request, state, final)
             return answer | {"decision": final}
-        self._transition(request, "approved", "consumed")
+        if state == "approved":
+            self._transition(request, "approved", "consumed")
         return answer | {
-            "decision": "approved",
+            "decision": "approved" if state == "approved" else "consumed",
             "statement": sid,
             "origin": "account-only",
             "human_presence_proved": False,

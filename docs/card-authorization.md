@@ -51,7 +51,7 @@ The bot only relays. It sends a request id and a card text. Ids, authors and tim
   - signer inactive while the source is active (owner revocation): `revoked`
   - re-check cannot finish: the `unavailable` error, and nothing changes
   - deadline passed: `expired`
-  - otherwise `approved`, once; then `consumed`
+  - otherwise `approved`, once; then `consumed`, which names the statement after the same re-check
 - **Reuse:** `open` with the same fields returns the request that is still open or approved and not expired, and retries a failed webhook.
 - **Single use:** one statement approves one request, and a request is consumed once. State survives restarts.
 - **Failures:** any failure or timeout in the source relay, signer, status relay or verifier denies `submit`. The request stays open, so the bot may retry inside the 300 s window.
@@ -168,7 +168,7 @@ ZoZo cannot add MCP servers, restrict assignments, add Allow rules or reveal the
 - The bot must submit within 300 s of the owner's reply. Otherwise the statement is out of its window, and the request can only expire, because a later reply never counts.
 - If the card is never posted, or the owner never answers, `decision` stays `pending` until the deadline.
 - **Clocks.** The Rakazo host, the signer and the authorizer must keep NTP time. A reply's time comes from the Rakazo host, and the signer refuses a reply stamped in its future. If the Rakazo clock runs `d` seconds ahead, a reply cannot be signed for its first `d` seconds, and the 300 s window shrinks by `d`. The workflow host's skew only moves its own local expiry check; the service's clock decides `decision`.
-- **Lost approval (decided: not recoverable).** If zloop loses the answer after `decision` consumed the approval, its retry reads `consumed`. zloop then opens a new request with the same fields, and the owner approves once more. An old approval is never replayed ([interface](authorizer-interface.md#f-consumption)).
+- **Lost approval (decided: recoverable by zloop).** If zloop loses the answer after `decision` consumed the approval, its retry reads `consumed` with the statement, re-checked as still active. zloop takes it only if its own record shows no approval taken, the statement is unused locally, and its clock is before the deadline. Otherwise it refuses the replay and opens a new request ([interface](authorizer-interface.md#f-consumption)). Single use now rests on zloop's local record as well as the service's state.
 
 ## Residual risk
 
