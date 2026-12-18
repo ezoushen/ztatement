@@ -24,16 +24,17 @@ PINS = {
     "signer": "1" * 64,
     "source": "2" * 64,
 }
-RELAY = {"host": "source.invalid", "port": 8460, "ca": "/etc/ztatement-card/source.pem"}
+RELAY = {"host": "100.64.0.12", "port": 8460, "ca": "/etc/ztatement-card/source.pem"}
 RELAY["peer"] = "3" * 64
 CURRENT = "/run/ztatement-card-current/current.sock"
 AUTHORIZER = {
-    "host": "authorizer.invalid",
-    "bind": "0.0.0.0",
-    "port": 8443,
-    "cert": "/run/credentials/ztatement-card-authorizer.service/tls.crt",
-    "key": "/run/credentials/ztatement-card-authorizer.service/tls.key",
+    "host": "authorizer.invalid:8447",
+    "bind": "100.64.0.10",
+    "port": 8447,
+    "cert": "/run/ztatement-card-authorizer/tls.crt",
+    "key": "/run/ztatement-card-authorizer/tls.key",
     "auth": {"zloop": "5" * 64, "zozo": "6" * 64},
+    "peers": {"zloop": "100.64.0.11", "zozo": "100.64.0.12"},
     "state": "/var/lib/ztatement-card-authorizer/authorizer.db",
     "verifier": "/etc/ztatement-card/verifier.json",
     "bot": "bot",
@@ -66,6 +67,11 @@ SOURCE = {
         "index": "/var/lib/ztatement-card-source/refs.db",
     },
 }
+GUARD = {
+    "table": "inet receiver_guard",
+    "interface": "tailscale0",
+    "webhook": "100.64.0.13",
+}
 CONFIGS = {
     "card-source": {"source.json": SOURCE},
     "card-authorizer": {
@@ -75,6 +81,7 @@ CONFIGS = {
         "current.json": RELAY
         | {"cert": "/etc/ztatement-card/r.pem", "key": "/etc/ztatement-card/r.key"}
         | {"current": CURRENT},
+        "guard.json": GUARD,
     },
 }
 TLS = (
@@ -356,11 +363,20 @@ def configs_refused():
         return role, configs
 
     cases = {
-        "TLS read from a file instead of the unit's credentials": changed(
+        "TLS read from a file instead of the unit's runtime copy": changed(
             "card-authorizer",
             "authorizer.json",
             ["cert"],
             "/etc/ztatement-card/tls.pem",
+        ),
+        "a guard on another interface": changed(
+            "card-authorizer", "guard.json", ["interface"], "eth0"
+        ),
+        "an authorizer client outside the tailnet": changed(
+            "card-authorizer", "authorizer.json", ["peers", "zozo"], "192.168.1.2"
+        ),
+        "a webhook address on the authorizer itself": changed(
+            "card-authorizer", "guard.json", ["webhook"], "100.64.0.10"
         ),
         "another signer socket": changed(
             "card-authorizer", "authorizer.json", ["signer"], "/run/x/sign.sock"

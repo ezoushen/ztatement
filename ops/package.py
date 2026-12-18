@@ -89,6 +89,7 @@ card = {
         "ztatement/source/source_relay.py",
         "ztatement/source/source_adapter.py",
         "ops/card_launch.py",
+        "ops/card_guard.py",
         "pyproject.toml",
         "uv.lock",
     ],

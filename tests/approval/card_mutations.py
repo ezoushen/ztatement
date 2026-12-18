@@ -22,6 +22,7 @@ ORIGIN = ["node", "tests/rakazo/card_origin_test.mjs"]
 CONSOLE = [sys.executable, "-IB", "tests/ops/site_console_test.py"]
 DECISION = ["node", "tests/ops/site_decision_test.mjs"]
 SUPERVISOR = [sys.executable, "-IB", "tests/ops/card_supervisor_test.py"]
+GUARD = [sys.executable, "-IB", "tests/ops/card_guard_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -281,11 +282,39 @@ MUTANTS = [
         STAGE,
     ),
     (
-        "staging requires the authorizer's TLS pair through LoadCredential",
+        "staging requires the authorizer's TLS pair from its runtime copy",
         "ops/stage.py",
-        'assert tls == (CREDENTIALS + "/tls.crt", CREDENTIALS + "/tls.key"), (',
-        "assert True, (",
+        'assert tls == (RUNTIME + "/tls.crt", RUNTIME + "/tls.key"), "TLS runtime copy"',
+        'assert True, "TLS runtime copy"',
         STAGE,
+    ),
+    (
+        "the host guard lets only the authorizer and the relay out",
+        "ops/card_guard.py",
+        "meta skuid {uid(user)} ",
+        "",
+        GUARD,
+    ),
+    (
+        "the host guard admits only the two clients",
+        "ops/card_guard.py",
+        "ip saddr {peer} ",
+        "",
+        GUARD,
+    ),
+    (
+        "the host guard refuses a webhook name that reaches another address",
+        "ops/card_guard.py",
+        'assert resolve(host) == {guard["webhook"]}, "webhook address"',
+        "assert True",
+        GUARD,
+    ),
+    (
+        "the authorizer runs only while the receiver ingress runs",
+        "ops/ztatement-card-authorizer.service",
+        "BindsTo=ztatement-ingress.service\n",
+        "",
+        GUARD,
     ),
     (
         "the receiver guard opens the card port only when asked",

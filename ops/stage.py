@@ -128,7 +128,8 @@ def release(root, role, revision, data, accept=None, owner=0):
 # Card authorization roles. Each config file is readable by the group its unit runs as.
 CARD_ETC = "/etc/ztatement-card"
 LEDGER = "/var/lib/ztatement-card-signer/ledger.db"
-CREDENTIALS = "/run/credentials/ztatement-card-authorizer.service"
+# The authorizer unit copies the linked TLS pair here at each start, readable by the service only.
+RUNTIME = "/run/ztatement-card-authorizer"
 PROVIDER = "/run/ztatement-card/provider.sock"
 CARD = {
     "card-source": {
@@ -145,6 +146,7 @@ CARD = {
             "verifier.json": "ztatement-authorizer",
             "signer.json": "ztatement-signer",
             "current.json": "ztatement-signer",
+            "guard.json": "root",
         },
         "imports": [
             "ztatement.authorizer.server",
@@ -170,15 +172,19 @@ def card_configs(role, configs):
         assert reader["provider"] == PROVIDER, "provider socket"
         assert within(reader["index"], "/var/lib/ztatement-card-source"), "source index"
         return
-    auth, signer, current, pins = (
+    auth, signer, current, pins, guard = (
         parsed[n]
-        for n in ("authorizer.json", "signer.json", "current.json", "verifier.json")
+        for n in (
+            "authorizer.json",
+            "signer.json",
+            "current.json",
+            "verifier.json",
+            "guard.json",
+        )
     )
     assert auth["signer"] == "/run/ztatement-card-signer/sign.sock", "signer socket"
     tls = (auth["cert"], auth["key"])
-    assert tls == (CREDENTIALS + "/tls.crt", CREDENTIALS + "/tls.key"), (
-        "TLS credentials"
-    )
+    assert tls == (RUNTIME + "/tls.crt", RUNTIME + "/tls.key"), "TLS runtime copy"
     assert auth["verifier"] == CARD_ETC + "/verifier.json", "verifier pins path"
     assert within(auth["state"], "/var/lib/ztatement-card-authorizer"), "state"
     assert signer["ledger"] == LEDGER, "ledger"
@@ -188,6 +194,10 @@ def card_configs(role, configs):
     assert {k: signer.get(k) for k in pins} == pins, "signer and verifier pins"
     relay = auth["relay"]
     assert all(relay[k] == current[k] for k in ("host", "port", "peer")), "relay"
+    # The host guard opens only what this config names; its own checks run here too.
+    from card_guard import plan
+
+    plan(auth, guard, uid=lambda name: 0)
 
 
 def owner_ids(user, group):
@@ -202,7 +212,7 @@ def install_card(
     Enables and starts nothing, and generates no key, token or pin. A config or unit that
     already exists with other content is refused: replacing one is a deliberate step. The
     units are verified in the release, whose copies are byte-identical to the placed ones.
-    tls: for the authorizer, the receiver's certificate and key, linked for LoadCredential.
+    tls: for the authorizer, the receiver's certificate and key, linked for the unit's runtime copy.
     """
     spec = CARD[role]
     card_configs(role, configs)
