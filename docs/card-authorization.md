@@ -107,10 +107,32 @@ Two hosts. The Rakazo host runs Rakazo's database, the card provider and the car
 
 The units check `MANIFEST` before they start, except the per-connection signer: its release is the one the authorizer already checked. All units have an empty capability set, a read-only system, private `/tmp` and devices, and no core dumps. The signer may open only Unix sockets. The authorizer reaches the verifier through the same launcher.
 
-Not packaged:
-- The card provider's host process (row 1). `adapters/rakazo/rakazo_provider.mjs` is in the `card-source` bundle, but there is no launcher for it on the Rakazo host. How it gets read access to the scoped thread is not designed either. It needs the same kind of owner-approved grant that the Space origin has.
-- Staging. `ops/stage.py` installs only the `source` and `receiver` roles.
-- Users, groups, config files and the signer's empty ledger. These are created at install time.
+Not packaged: the card provider's host process (row 1). `adapters/rakazo/rakazo_provider.mjs` is in the `card-source` bundle, but there is no launcher for it on the Rakazo host. How it gets read access to the scoped thread is not designed either. It needs the same kind of owner-approved grant that the Space origin has.
+
+### Staging
+
+`stage_card(role, revision, sha256, archive, configs)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
+- `card-source`: `source.json`
+- `card-authorizer`: `authorizer.json`, `verifier.json` (the pins), `signer.json` and `current.json`
+
+It runs these steps in order and stops at the first failure:
+1. Check the machine type and the Python version: 3.12 for `card-source`, 3.13 for `card-authorizer`.
+2. Check the config files against the paths the units fix:
+   - the signer socket and the pins path;
+   - the state, ledger and status-socket directories, and the source index;
+   - the same pins in `signer.json` and `verifier.json`;
+   - the same relay host, port and peer for the authorizer and the status relay.
+3. Unpack the release into `/opt/ztatement/card-v1/<revision>`, with the same checks as the other roles.
+4. Refuse if an installed config or unit already has other content. Replacing one is a deliberate step.
+5. Import the role's programs from the release as `nobody`.
+6. Create the missing system users, each with its own group and no login shell.
+7. Run `systemd-analyze verify` on the release's units.
+8. Place the files:
+   - the configs: owner root, the unit's group, mode 0640;
+   - the signer's empty ledger: mode 0600; an existing ledger keeps its content;
+   - the units, in `/etc/systemd/system`: mode 0644.
+
+It does not reload systemd and does not enable or start a unit. It creates no key, certificate, token or pin. Those files must be in place before the units are enabled.
 
 ### Items
 
@@ -180,7 +202,12 @@ ZoZo cannot add MCP servers, restrict assignments, add Allow rules or reveal the
 - It then runs the production chain: webhook over HTTPS, mTLS relay, socket-activated signer, verifier subprocess and HTTPS roles with their error codes.
 - `tests/rakazo/provider_card_test.mjs` drives the Node provider through the Python reader. It covers the lookup by digest and window, the first-reply rule, duplicate cards and the 200-row limit.
 - `tests/ops/card_package_test.py` builds both bundles from a disposable repository. It checks the manifest and the unit commands, imports every program from the bundle alone, and starts the verifier with the base interpreter and only the bundle's `vendor/`.
-- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test or the packaging test.
+- `tests/ops/card_stage_test.py` stages both bundles into a disposable root, using a host that records commands and creates users in memory. It covers:
+  - the files placed, with their modes;
+  - the users created, once;
+  - a kept ledger;
+  - refused configs, refused changed files, and a failed import check or verify, after which nothing has been placed.
+- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test, the packaging test or the staging test.
 
 ## Limits
 

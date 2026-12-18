@@ -15,6 +15,7 @@ here = Path(__file__).resolve().parents[2]
 SERVICE = "ztatement/authorizer/service.py"
 NODE = ["node", "tests/rakazo/provider_card_test.mjs"]
 PACKAGE = [sys.executable, "-IB", "tests/ops/card_package_test.py"]
+STAGE = [sys.executable, "-IB", "tests/ops/card_stage_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -244,6 +245,34 @@ MUTANTS = [
         "card_launch.py relay current",
         "card_launch.py signer current",
         PACKAGE,
+    ),
+    (
+        "staging refuses a config or unit with other content",
+        "ops/stage.py",
+        'assert not path.exists() or path.read_bytes() == data, f"{path} differs"',
+        "assert True",
+        STAGE,
+    ),
+    (
+        "staging keeps an existing ledger",
+        "ops/stage.py",
+        "        if not path.exists():\n            temp = ",
+        "        if True:\n            temp = ",
+        STAGE,
+    ),
+    (
+        "staging creates each user once",
+        "ops/stage.py",
+        "            ids(user, user)\n",
+        "            raise KeyError(user)\n",
+        STAGE,
+    ),
+    (
+        "staging checks that the signer and verifier pins agree",
+        "ops/stage.py",
+        'assert {k: signer.get(k) for k in pins} == pins, "signer and verifier pins"',
+        "assert True",
+        STAGE,
     ),
 ]
 
