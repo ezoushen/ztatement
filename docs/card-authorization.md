@@ -133,8 +133,9 @@ Written:
 
 The card provider uses its own reader login, `ztatement_card_reader`, because the Space origin's supervisor drops and recreates `ztatement_reader` on every cycle.
 
+The grant comes from the site issuer's card mode; see [Issuing the card grant](#issuing-the-card-grant).
+
 Not written yet:
-- issuing a `card-authorization` grant. `ops/site_issue.mjs` and `ops/site_console.py` fix the purpose to `group-observation` and the reader to `ztatement_reader`, and the console pins the issuer program's digest.
 - a card supervisor and units, like `ops/standing_origin.py` and `ops/standing_units.py`. They would run the container, rotate the reader login and pass the login and the delegated key on stdin.
 - packaging: adding the origin files and the reviewed site profile to the `card-source` bundle.
 
@@ -217,6 +218,16 @@ Split by who can do it. Every step needs the components above to be running firs
 ZoZo cannot add MCP servers, restrict assignments, add Allow rules or reveal the webhook key. It must not handle any token or key.
 
 **Leave as is:** the conversation mode after binding; `RAKAZO_MESSAGE_USER_MAX_CHARS` unset or ≥ 500; `CHAT_HISTORY_RETENTION_DAYS`. The first end-to-end round posts a real card and needs its own approval.
+
+## Issuing the card grant
+
+The source reads Rakazo rows with its own standing grant: purpose `card-authorization`, reader role `ztatement_card_reader`. It uses the Space grant's issuance and review, in an explicit card mode. It never changes the Space grant.
+
+- **Owner:** on the owner's own device, runs `node ops/owner_review.mjs <bridge> <interpreter> <dir> --card`. The owner completes the Rakazo consent, then matches the 12 digits in the system prompt (`operator.swift --card`) and the local page. The page lists the card scope and the button reads 「核准常駐卡片授權讀取」. The owner cancels on any discrepancy.
+- **Operator (source host):** the bridge forwards `card: true` and supplies the text of `ops/site_card_job.mjs`. `ops/site_console.py` then checks `CARD_PROGRAM` (the digest of that file) instead of `PROGRAM`. The three SQL digests are the same.
+- **Refused:** a card grant is standing only (`expiresAt` 253402300799) and has no direct supplement. A timed card, a card with `direct`, the card purpose with `ztatement_reader`, and the group purpose with `ztatement_card_reader` all fail at the console, the job or the consumer.
+- **Result:** `/var/lib/ztatement-site/card/approved`, a root-only 0600 file in a 0700 directory, written once and never replaced. It holds `{"grant", "readerKey", "request"}` like the Space grant's `standing/approved`. `grant` has exactly `audience`, `envelope`, `expiresAt`, `purpose`, `reader`, `space`, `subject`, `validFrom` and `wrappedKey`. The card supervisor reads this file. The Space supervisor does not.
+- **Release:** a change to `site_issue.mjs` or `site_decision.mjs` changes the site release manifest. Regenerate it and its pin in `ops/site_console.py` before issuing.
 
 ## Tests
 

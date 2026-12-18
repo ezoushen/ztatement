@@ -11,12 +11,18 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { envelopeId } from "../adapters/rakazo/group_origin.mjs";
-import { identify, issue } from "./site_issue.mjs";
+import { identify, issue, UNTIL_REVOKED } from "./site_issue.mjs";
 
 // For a site operator to review. No approval, secret material or provider is
 // needed here. The expected member hash comes from the previous owner check.
-export async function reviewRequest(tx, receipt, ownerHash, expiresAt) {
-  const id = await identify(tx, receipt);
+export async function reviewRequest(
+  tx,
+  receipt,
+  ownerHash,
+  expiresAt,
+  card = false,
+) {
+  const id = await identify(tx, receipt, card);
   assert.equal(
     createHash("sha256").update(id.subject).digest("hex"),
     ownerHash,
@@ -27,6 +33,7 @@ export async function reviewRequest(tx, receipt, ownerHash, expiresAt) {
       expiresAt > now &&
       now >= receipt.completed,
   );
+  assert(!card || expiresAt === UNTIL_REVOKED);
 
   // Same four values and compact encoding as envelopeId. Only the digest
   // leaves PostgreSQL. Multiple generations require independent review.
@@ -105,6 +112,7 @@ export async function issueApproved(
   dir,
   siteProvider,
   readerProvider,
+  card = false,
 ) {
   let expected;
   return issue(
@@ -122,5 +130,6 @@ export async function issueApproved(
       },
     },
     readerProvider,
+    card,
   );
 }

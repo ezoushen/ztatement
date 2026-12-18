@@ -16,14 +16,16 @@ const dummy = async (url) =>
         : { jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "test" } } },
   );
 
-for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct", "mismatch", "substituted"]) {
+for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct", "mismatch", "substituted", "card", "card-substituted", "group-substituted"]) {
   let count = 0;
   const direct = ["direct", "mismatch"].includes(mode);
-  const standing = direct || mode === "standing" || mode === "substituted";
+  const card = mode.startsWith("card");
+  const standing = direct || card || ["standing", "substituted", "group-substituted"].includes(mode);
   const server = await ceremony(
     async (receipt) => {
       if (mode === "stale") receipt.completed -= 305;
-      return { request: "7".repeat(64), direct: mode === "direct", expiresAt: mode === "standing" || direct ? 253402300799 : receipt.completed + 3600 };
+      // A substituted review comes from a console that ran the other mode.
+      return { request: "7".repeat(64), direct: mode === "direct", ...(["card", "group-substituted"].includes(mode) && { card: true }), expiresAt: mode === "standing" || mode === "group-substituted" || direct || card ? 253402300799 : receipt.completed + 3600 };
     },
     dummy,
     undefined,
@@ -35,6 +37,7 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct"
     },
     standing,
     direct,
+    card,
   );
   try {
     const local = new URL(server.url).origin;
@@ -50,7 +53,7 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct"
       iss: site,
     });
     const ack = await fetch(cb, { redirect: "manual" });
-    if (mode === "substituted" || mode === "mismatch") {
+    if (["substituted", "mismatch", "card-substituted", "group-substituted"].includes(mode)) {
       assert.notEqual(ack.status, 303);
       assert.equal(count, 0);
       continue;
@@ -67,7 +70,9 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct"
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /777777777777/);
-    assert.equal(html.includes("核准常駐讀取與全群組查驗"), standing && !direct);
+    assert.equal(html.includes("核准常駐讀取與全群組查驗"), standing && !direct && !card);
+    assert.equal(html.includes("核准常駐卡片授權讀取"), card);
+    if (card) assert(html.includes("卡片授權") && !html.includes("所有有效群組"));
     assert.equal(html.includes("核准新增 Bot 私訊存證"), direct);
     if (direct) assert(!html.includes("排除私訊") && html.includes("不補簽歷史訊息"));
     assert.equal(html.includes("核准本次一小時讀取"), !standing);
@@ -90,6 +95,9 @@ for (const mode of ["cancel", "denied", "granted", "stale", "standing", "direct"
     server.close();
   }
 }
+// A card grant is standing only and has no direct supplement.
+for (const [standing, direct, card] of [[false, false, true], [true, true, true], [false, false, 1]])
+  await assert.rejects(ceremony(async () => ({}), dummy, undefined, async () => {}, standing, direct, card));
 console.log(
   "PASS owner review requires separate confirmation, cancellation, foreign origin, timeout, local denial and duplicate submit",
 );
