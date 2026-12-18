@@ -1,0 +1,252 @@
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  createCardProvider,
+  resolveCardScope,
+  startProvider,
+} from "../../adapters/rakazo/rakazo_provider.mjs";
+
+const scope = { space: "test", group: null, thread: "dm-room", bot: "zozo", subject: "account" };
+const card = {
+  id: "card",
+  threadId: scope.thread,
+  authorUserId: null,
+  role: "bot",
+  botId: scope.bot,
+  clientNonce: null,
+  seq: 3,
+  replyToMessageId: null,
+  replyQuote: null,
+  replyQuotes: null,
+  blocks: [{ kind: "text", text: "zloop 授權請求\n編號: 1" }],
+  createdAt: new Date(),
+};
+const reply = {
+  ...card,
+  id: "answer",
+  authorUserId: scope.subject,
+  role: "user",
+  botId: null,
+  clientNonce: "54ce24bd-7208-42ce-a02b-ed7fbce2fcb8",
+  seq: 4,
+  replyToMessageId: card.id,
+  blocks: [{ kind: "text", text: "核准" }],
+};
+const events = {
+  card: { seq: 5, payload: { messageId: "card", seq: 3, role: "bot", blocks: card.blocks } },
+  answer: {
+    seq: 7,
+    payload: {
+      messageId: "answer",
+      seq: 4,
+      role: "user",
+      blocks: reply.blocks,
+      replyToMessageId: "card",
+      author: { id: scope.subject },
+    },
+  },
+};
+let allowed = true, retained = true, gap = false, edits = null, grant = null, cardRole = "bot";
+const reads = [];
+const tx = {
+  thread: {
+    async findUnique({ where, select }) {
+      assert.deepEqual(where, { id: scope.thread, spaceId: scope.space, groupId: null });
+      assert.deepEqual(select, { nextEventSeq: true });
+      return { nextEventSeq: 9 };
+    },
+  },
+  message: {
+    async findFirst({ where, select }) {
+      assert.equal(where.threadId, scope.thread);
+      // The direct thread: the shared bot's or the member's own private bot thread, never a group.
+      assert.deepEqual(where.thread, {
+        spaceId: scope.space,
+        groupId: null,
+        helperBotId: null,
+        externalConversationId: null,
+        OR: [
+          { botId: "zozo", bot: { spaceId: "test", archivedAt: null }, memberUserId: null, memberBotId: null },
+          { botId: null, memberBotId: "zozo", memberBot: { spaceId: "test", archivedAt: null }, memberUserId: "account" },
+        ],
+      });
+      assert.ok(select.clientNonce && !select.toolHistory);
+      reads.push(where.id);
+      if (where.id === card.id) {
+        assert.deepEqual(
+          [where.role, where.botId, where.authorUserId, where.replyToMessageId],
+          ["bot", scope.bot, null, null],
+        );
+        return cardRole === "bot" ? card : null;
+      }
+      assert.deepEqual(
+        [where.id, where.role, where.botId, where.authorUserId, where.replyToMessageId],
+        [reply.id, "user", null, scope.subject, card.id],
+      );
+      return reply;
+    },
+  },
+  event: {
+    async count({ where }) {
+      assert.deepEqual(where, { threadId: scope.thread, spaceId: scope.space, seq: { gte: 5, lt: 9 } });
+      return gap ? 3 : 4;
+    },
+    async findMany({ where, take }) {
+      assert.equal(take, 2);
+      assert.equal(where.threadId, scope.thread);
+      const id = where.payload.equals;
+      const event = {
+        spaceId: scope.space,
+        threadId: scope.thread,
+        botId: scope.bot,
+        type: "thread.message.created",
+        ...events[id],
+      };
+      return edits === id ? [event, { ...event, type: "thread.message.updated" }] : [event];
+    },
+  },
+};
+const client = {
+  async $transaction(fn, opts) {
+    assert.equal(opts.isolationLevel, "RepeatableRead");
+    return fn(tx);
+  },
+};
+const target = { ...scope, parent: card.id, reply: reply.id };
+const authorize = async (transaction, request, mode) => {
+  assert.equal(transaction, tx);
+  assert.equal(mode, "card");
+  assert.deepEqual(request, target);
+  return { authorized: allowed, historyComplete: retained, apiGrants: grant ? [grant] : [] };
+};
+
+// Binding: group null selects exactly one direct thread; a group id keeps the group shape.
+const lookups = [];
+const binding = {
+  thread: {
+    async findMany({ where, select, take }) {
+      lookups.push(where);
+      assert.deepEqual(select, { id: true, spaceId: true });
+      assert.equal(take, 2);
+      return where.groupId === "missing" ? [] : [{ id: where.groupId ? "group-room" : scope.thread, spaceId: where.spaceId }];
+    },
+  },
+};
+const { thread, subject, ...locator } = scope;
+assert.deepEqual(await resolveCardScope(binding, locator, subject), scope);
+assert.equal(lookups[0].OR[1].memberUserId, subject);
+const grouped = await resolveCardScope(binding, { ...locator, group: "g1" }, subject);
+assert.deepEqual(grouped, { ...scope, group: "g1", thread: "group-room" });
+assert.equal(lookups[1].group.members.some.botId, scope.bot);
+await assert.rejects(resolveCardScope(binding, { ...locator, group: "missing" }, subject));
+await assert.rejects(resolveCardScope(binding, locator, null));
+await assert.rejects(resolveCardScope(binding, { ...locator, parent: "card" }, subject));
+assert.throws(() => createCardProvider({ ...scope, parent: "card" }, client, authorize));
+
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+const digest = (value) => createHash("sha256").update(canonical(value)).digest("hex");
+
+const dir = mkdtempSync(join(tmpdir(), "zc-"));
+const provider = join(dir, "host.sock"), config = join(dir, "config.json");
+process.umask(0o077);
+const server = await startProvider(provider, scope, client, authorize, createCardProvider);
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const key = join(dir, "fixture.key");
+writeFileSync(key, Buffer.from(privateKey.export({ format: "jwk" }).d, "base64url"));
+const source = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("hex");
+async function read(query, change = {}) {
+  writeFileSync(
+    config,
+    JSON.stringify({ cards: true, scope: { ...scope, ...change }, provider, key, source, index: join(dir, "refs.db") }),
+  );
+  const proc = spawn(".venv/bin/python", ["-IB", "ztatement/source/source_reader.py", config]);
+  let out = "";
+  proc.stdout.on("data", (data) => {
+    out += data;
+  });
+  proc.stdin.end(JSON.stringify(query) + "\n");
+  const [code] = await once(proc, "close");
+  assert.equal(code, 0);
+  return JSON.parse(out);
+}
+const proofs = { op: "proofs", parent: card.id, reply: reply.id };
+try {
+  const { source: proof } = await read(proofs);
+  const body = proof.body;
+  assert.equal(body.text, "核准");
+  assert.equal(body.context.origin, "account-only");
+  assert.equal(body.context.replyTo, card.id);
+  const cardBody = {
+    issuer: scope.space,
+    subject: "bot:zozo",
+    conversation: scope.thread,
+    id: card.id,
+    revision: 1,
+    text: card.blocks[0].text,
+    context: { origin: "bot" },
+    audience: body.audience,
+    issued: Math.floor(card.createdAt.getTime() / 1000),
+    expires: Math.floor(card.createdAt.getTime() / 1000) + 300,
+  };
+  assert.equal(body.context.parentDigest, digest(cardBody));
+  const status = {
+    ref: digest([body.issuer, body.subject, body.conversation, body.id]),
+    sid: digest(body),
+    challenge: randomBytes(32).toString("hex"),
+  };
+  assert.equal((await read(status)).body.active, true);
+  edits = card.id;
+  assert.equal((await read(status)).body.active, false);
+  assert.ok((await read(proofs)).error);
+  edits = reply.id;
+  assert.ok((await read(proofs)).error);
+  edits = null;
+  assert.equal((await read({ ...status, ref: randomBytes(32).toString("hex") })).body.active, false);
+  for (const query of [
+    { op: "proofs", parent: card.id, reply: card.id },
+    { op: "proofs", parent: card.id },
+    { ...proofs, extra: 1 },
+    { op: "parent" },
+  ])
+    assert.ok((await read(query)).error);
+  for (const change of [{ space: "other" }, { thread: "other" }, { bot: "other" }, { subject: "other" }, { group: "g1" }])
+    assert.ok((await read(proofs, change)).error);
+  allowed = false;
+  assert.ok((await read(proofs)).error);
+  allowed = true;
+  retained = false;
+  assert.ok((await read(proofs)).error);
+  retained = true;
+  gap = true;
+  assert.ok((await read(proofs)).error);
+  gap = false;
+  cardRole = "user";
+  assert.ok((await read(proofs)).error);
+  cardRole = "bot";
+  const nonce = reply.clientNonce;
+  reply.clientNonce = "api:" + nonce;
+  assert.ok((await read(proofs)).error);
+  grant = { scope: target, messageId: reply.id, nonce: reply.clientNonce, active: true };
+  assert.equal((await read(proofs)).source.body.context.origin, "api-authorized");
+  grant = { scope, messageId: reply.id, nonce: reply.clientNonce, active: true };
+  assert.ok((await read(proofs)).error);
+  reply.clientNonce = nonce;
+  grant = null;
+  assert.equal((await read(proofs)).source.body.context.origin, "account-only");
+  console.log(
+    "PASS card provider: direct bot thread, root bot card and direct reply, live status by ref, edits, scope, access, gap, API grant per card",
+  );
+} finally {
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+}

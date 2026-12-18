@@ -18,7 +18,7 @@ def validate_pins(pins):
             "source",
         }
     )
-    require(pins["profile"] == "acceptance")
+    require(pins["profile"] in ("acceptance", "account-only"))
     for name in ("issuer", "subject", "conversation", "audience"):
         require(re.fullmatch("[A-Za-z0-9_:.@/-]{1,192}", pins[name]))
     for name in ("signer", "source"):
@@ -39,3 +39,11 @@ def account_statement(body):
             context["replyTo"] != body["id"]
             and re.fullmatch("[0-9a-f]{64}", context["parentDigest"])
         )
+
+
+def account_only_statement(body):
+    """A plain account reply to a card. API-delegated and unreferenced messages are refused."""
+    account_statement(body)
+    require(
+        body["context"]["origin"] == "account-only" and "replyTo" in body["context"]
+    )
