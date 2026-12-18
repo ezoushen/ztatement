@@ -68,11 +68,44 @@ def _account_body(row, issuer, subject, conversation, audience):
     return body
 
 
-class RakazoSource:
-    """Host-supplied lookup scoped to one authenticated Space and committed snapshot."""
+def card_body(row, *, issuer, bot, conversation, audience):
+    """Digest input for a root card posted by the designated bot. A card is never signed itself."""
+    require(
+        row["role"] == "bot"
+        and row["botId"] == bot
+        and row["authorUserId"] is None
+        and row["threadId"] == conversation
+    )
+    nonce = row["clientNonce"]
+    require(nonce is None or (type(nonce) is str and not nonce.startswith("api:")))
+    require(row["replyToMessageId"] is None)
+    require(row["original"] is True and row["deleted"] is False)
+    body = {
+        "issuer": issuer,
+        "subject": f"bot:{bot}",
+        "conversation": conversation,
+        "id": row["id"],
+        "revision": 1,
+        "text": row["text"],
+        "context": {"origin": "bot"},
+        "audience": audience,
+        "issued": row["createdAt"],
+        "expires": row["createdAt"] + 300,
+    }
+    validate(body)
+    return body
 
-    def __init__(self, read, key, issuer, subject, conversation, audience):
-        self.read, self.key = read, key
+
+class RakazoSource:
+    """Host-supplied lookup scoped to one authenticated Space and committed snapshot.
+
+    With card_bot set, a reply's parent must be that bot's root card instead of the account's own message.
+    """
+
+    def __init__(
+        self, read, key, issuer, subject, conversation, audience, card_bot=None
+    ):
+        self.read, self.key, self.card_bot = read, key, card_bot
         self.scope = {
             "issuer": issuer,
             "subject": subject,
@@ -101,11 +134,22 @@ class RakazoSource:
             require(parent != mid)
             record = self._message(parent)
             require(record["replyToMessageId"] is None)
-            original = _account_body(record, **self.scope)
+            if self.card_bot is None:
+                original = _account_body(record, **self.scope)
+            else:
+                original = self.card(parent)
             require(original["issued"] <= body["issued"])
             body["context"].update(replyTo=parent, parentDigest=digest(original))
         validate(body)
         return body
+
+    def card(self, mid):
+        """The designated bot's root card as digest input. It is never signed itself."""
+        require(self.card_bot is not None)
+        record = self._message(mid)
+        require(record["replyToMessageId"] is None)
+        scope = {k: self.scope[k] for k in ("issuer", "conversation", "audience")}
+        return card_body(record, bot=self.card_bot, **scope)
 
     def proof(self, mid):
         return seal(self.key, "source", self.body(mid))

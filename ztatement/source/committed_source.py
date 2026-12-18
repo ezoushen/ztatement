@@ -21,18 +21,21 @@ def project_snapshot(records, mid):
         require("apiAuthorized" not in row)
         nonce = row["clientNonce"]
         api = entry.get("apiAuthorized", False)
-        require(
-            type(api) is bool
-            and isinstance(nonce, str)
-            and nonce.startswith("api:") == api
-        )
-        require(
-            isinstance(nonce, str)
-            and re.fullmatch(
-                r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
-                nonce.removeprefix("api:"),
+        if row["role"] == "bot":
+            # A bot card is only a parent; bots post without API delegation.
+            require(api is False and (nonce is None or isinstance(nonce, str)))
+        else:
+            require(
+                type(api) is bool
+                and isinstance(nonce, str)
+                and nonce.startswith("api:") == api
             )
-        )
+            require(
+                re.fullmatch(
+                    r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+                    nonce.removeprefix("api:"),
+                )
+            )
         stamp = row["createdAt"]
         require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", stamp))
         seconds = int(datetime.fromisoformat(stamp).timestamp())
@@ -54,8 +57,10 @@ def project_snapshot(records, mid):
 class CommittedSource:
     """Read one consistent, authenticated snapshot per operation, including its parent."""
 
-    def __init__(self, read, key, space, thread, bot, subject, audience, mid):
-        self.read, self.key = read, key
+    def __init__(
+        self, read, key, space, thread, bot, subject, audience, mid, cards=False
+    ):
+        self.read, self.key, self.cards = read, key, cards
         self.space, self.thread, self.bot = space, thread, bot
         self.subject, self.audience, self.mid = subject, audience, mid
 
@@ -70,9 +75,11 @@ class CommittedSource:
                 event["botId"] == self.bot and event["type"] == "thread.message.created"
             )
             payload = event["payload"]
-            require(
-                payload["messageId"] == mid and payload["author"]["id"] == self.subject
-            )
+            require(payload["messageId"] == mid)
+            if row["role"] == "bot":
+                require(self.cards and "author" not in payload)
+            else:
+                require(payload["author"]["id"] == self.subject)
             require(
                 type(row["seq"]) is int
                 and row["seq"] >= 0
@@ -85,10 +92,29 @@ class CommittedSource:
                     for k in ("replyToMessageId", "replyQuote", "replyQuotes")
                 )
             )
+            if self.cards:
+                # An ordinary reply quotes the server's preview of its parent; a picked passage differs.
+                preview = payload.get("replyPreview")
+                if row["replyToMessageId"] is None:
+                    require("replyPreview" not in payload)
+                elif row["replyQuote"] is not None:
+                    require(
+                        type(row["replyQuote"]) is str
+                        and row["replyQuote"]
+                        and type(preview) is dict
+                        and row["replyQuote"] == preview.get("text")
+                    )
+                    row = row | {"replyQuote": None}
             return row
 
         return RakazoSource(
-            original, self.key, self.space, self.subject, self.thread, self.audience
+            original,
+            self.key,
+            self.space,
+            self.subject,
+            self.thread,
+            self.audience,
+            card_bot=self.bot if self.cards else None,
         )
 
     def proof(self):

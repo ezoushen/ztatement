@@ -14,7 +14,7 @@
 | [Operations](../ops/) | Package, stage and launch releases. [Client tools](../ops/clients/), [host checks](../ops/checks/) and the [Go edge](../ops/edge/) have separate directories. |
 | [Tests](../tests/) | Exercise each module with [shared fixtures](../tests/support/), [end-to-end scenarios](../tests/e2e/) and [Rakazo probes](../tests/rakazo/). |
 
-Keep the package paths intact when staging a release. The [bundle allowlists](../ops/package.py) select different files for the source and receiver. The [staging manifest](../tests/fixtures/central-files.json) applies only to the earlier statement experiment.
+Keep the package paths intact when staging a release. The [bundle allowlists](../ops/package.py) select different files for the source and receiver, and for the two [card bundles](card-authorization.md#packaging). The [staging manifest](../tests/fixtures/central-files.json) applies only to the earlier statement experiment.
 
 ## Start with a synthetic receipt
 

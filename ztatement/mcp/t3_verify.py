@@ -15,7 +15,7 @@ from mcp.server.stdio import stdio_server
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ztatement.approval.acceptance import account_statement
+from ztatement.approval.acceptance import account_only_statement, account_statement
 from ztatement.statements import check, digest, require, validate
 
 
@@ -35,6 +35,8 @@ def statement_details(config, signer, source, statement, now):
     validate(body)
     if config["profile"] == "acceptance":
         account_statement(body)
+    elif config["profile"] == "account-only":
+        account_only_statement(body)
     require(signed["sid"] == digest(body))
     require(
         all(

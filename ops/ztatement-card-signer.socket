@@ -1,0 +1,15 @@
+# Authorizer host: one account-only signer process per connection. Only the authorizer's group may connect.
+[Unit]
+Description=ztatement card signer socket
+
+[Socket]
+ListenStream=/run/ztatement-card-signer/sign.sock
+Accept=yes
+SocketUser=root
+SocketGroup=ztatement-authorizer
+SocketMode=0660
+DirectoryMode=0755
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

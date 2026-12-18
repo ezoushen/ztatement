@@ -1,0 +1,332 @@
+"""Mutation check for the card authorization rules: each mutant must make its test fail.
+
+Run from the checkout with `.venv/bin/python -IB tests/approval/card_mutations.py`. It mutates a
+temporary copy of the working tree, never the checkout. Not part of tests/check.sh (about 45 seconds).
+Mutants run tests/approval/authorizer_test.py unless they name another test.
+"""
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+here = Path(__file__).resolve().parents[2]
+SERVICE = "ztatement/authorizer/service.py"
+NODE = ["node", "tests/rakazo/provider_card_test.mjs"]
+PACKAGE = [sys.executable, "-IB", "tests/ops/card_package_test.py"]
+STAGE = [sys.executable, "-IB", "tests/ops/card_stage_test.py"]
+MUTANTS = [
+    (
+        "card binding (replyTo and parentDigest)",
+        SERVICE,
+        (
+            'if context.get("replyTo") != card_id or context.get("parentDigest") != digest(\n'
+            "            expected\n        ):"
+        ),
+        "if False:",
+    ),
+    (
+        "approval phrase",
+        SERVICE,
+        'final = "approved" if body["text"] == APPROVE else "rejected"',
+        'final = "approved"',
+    ),
+    (
+        "decision field match",
+        SERVICE,
+        "if digest(fields) != digest({k: stored[k] for k in FIELDS}):",
+        "if False:",
+    ),
+    (
+        "card text copied back must match the request",
+        SERVICE,
+        "if card != text:",
+        "if False:",
+    ),
+    (
+        "decision re-checks source and signer",
+        SERVICE,
+        "if not source or not signer:",
+        "if False:",
+    ),
+    (
+        "edited or deleted source reads invalidated, not revoked",
+        SERVICE,
+        'final = "invalidated" if not source else "revoked"',
+        'final = "revoked"',
+    ),
+    (
+        "pending request reused for the same scope",
+        SERVICE,
+        "\"AND state IN ('open', 'approved')\",",
+        "\"AND state IN ('none')\",",
+    ),
+    (
+        "expired request never reused",
+        SERVICE,
+        'if now >= request["expires_at"]:',
+        "if False:",
+    ),
+    (
+        "account-only origin in the authorizer",
+        SERVICE,
+        (
+            'if (\n            live["origin"] != "account-only"\n'
+            '            or body["context"]["origin"] != "account-only"\n        ):'
+        ),
+        "if False:",
+    ),
+    (
+        "single consumption",
+        SERVICE,
+        'self._transition(request, "approved", "consumed")',
+        'self._transition(request, "approved", "approved")',
+    ),
+    (
+        "request window",
+        SERVICE,
+        'if not stored["issued_at"] <= created <= body["issued"] < stored["expires_at"]:',
+        "if False:",
+    ),
+    (
+        "300 s statement window in the service (G7)",
+        SERVICE,
+        'if not body["issued"] <= int(self.clock()) < body["expires"]:',
+        "if False:",
+    ),
+    (
+        "request expiry",
+        SERVICE,
+        'if self.clock() >= request["expires_at"]:',
+        "if False:",
+    ),
+    (
+        "live status relay (G6)",
+        SERVICE,
+        (
+            "live = await _stage(\n"
+            '                    "verify_status refused", verify("verify_status", status=status)\n'
+            "                )"
+        ),
+        'live = dict(checked, active=True, origin="account-only")',
+    ),
+    (
+        "designated bot for the card (G1)",
+        "ztatement/source/source_adapter.py",
+        'row["role"] == "bot"\n        and row["botId"] == bot\n',
+        'row["role"] == "bot"\n',
+    ),
+    (
+        "bot replies refused (G1)",
+        "ztatement/source/source_adapter.py",
+        (
+            '    require(\n        row["role"] == "user"\n        and row["authorUserId"] == subject\n'
+            '        and row["threadId"] == conversation\n    )\n    require(row["botId"] is None)\n'
+        ),
+        '    require(row["threadId"] == conversation)\n',
+    ),
+    (
+        "live re-read by ref (G2)",
+        "ztatement/source/source_reader.py",
+        "return bridge(*found).status(query)",
+        'return seal(key, "current", query | {"active": True})',
+    ),
+    (
+        "unknown ref inactive (G2)",
+        "ztatement/source/source_reader.py",
+        'return seal(key, "current", query | {"active": False})',
+        'return seal(key, "current", query | {"active": True})',
+    ),
+    (
+        "account-only statement policy (G3)",
+        "ztatement/approval/acceptance.py",
+        (
+            "    require(\n"
+            '        body["context"]["origin"] == "account-only" and "replyTo" in body["context"]\n'
+            "    )\n"
+        ),
+        "",
+    ),
+    (
+        "account-only signer requires its own ledger (G3)",
+        "ztatement/approval/ct_signer.py",
+        "else single is None",
+        "else True",
+    ),
+    (
+        "automatic preview only, never a picked passage",
+        "ztatement/source/committed_source.py",
+        'and row["replyQuote"] == preview.get("text")',
+        "",
+    ),
+    (
+        "500-unit card limit at open",
+        SERVICE,
+        "> CARD_MAX:",
+        "> 10**9:",
+    ),
+    (
+        "DM thread bound by conversationMode",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "where: { ...threadWhere({ space, group, bot, subject }, mode), spaceId: space },",
+        "where: { ...threadWhere({ space, group, bot, subject }), spaceId: space },",
+        NODE,
+    ),
+    (
+        "a consumed answer names its statement",
+        SERVICE,
+        '"statement": sid,',
+        '"statement": sid if state == "approved" else None,',
+    ),
+    (
+        "a consumed request is re-checked before its statement is named",
+        SERVICE,
+        'if state == "open":\n            return answer | {"decision": "pending"}\n',
+        (
+            'if state == "open":\n            return answer | {"decision": "pending"}\n'
+            '        if state == "consumed":\n'
+            '            return answer | {"decision": "consumed", "statement": sid}\n'
+        ),
+    ),
+    (
+        "target integers limited to what RFC 8785 carries exactly",
+        SERVICE,
+        "or (type(value) is int and abs(value) <= SAFE_INTEGER)",
+        "or type(value) is int",
+    ),
+    (
+        "POST only at the MCP endpoint",
+        "ztatement/authorizer/server.py",
+        'methods=["POST"]',
+        'methods=["POST", "GET", "DELETE"]',
+    ),
+    (
+        "first direct reply from any author decides (Node)",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "where: { threadId: thread, replyToMessageId: parent, thread: threadWhere(scope) },",
+        "where: { threadId: thread, replyToMessageId: parent, authorUserId: scope.subject, thread: threadWhere(scope) },",
+        NODE,
+    ),
+    (
+        "exactly one card with the text (Node)",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "if (cards.length !== 1)",
+        "if (cards.length < 1)",
+        NODE,
+    ),
+    (
+        "lookup refuses more than 200 bot messages (Node)",
+        "adapters/rakazo/rakazo_provider.mjs",
+        'if (candidates.length > LOOKUP_LIMIT) throw new Error("Too many bot messages");',
+        "",
+        NODE,
+    ),
+    (
+        "the verifier starts through the release launcher",
+        "ztatement/authorizer/server.py",
+        'args=["-IB", str(LAUNCH), "verifier", str(self.pins)],',
+        (
+            'args=["-IB", str(LAUNCH.parents[1] / "ztatement/mcp/project_verify.py"),'
+            " str(self.pins)],"
+        ),
+        PACKAGE,
+    ),
+    (
+        "the authorizer bundle carries every module it imports",
+        "ops/package.py",
+        '        "ztatement/mcp/signer_mcp.py",\n',
+        "",
+        PACKAGE,
+    ),
+    (
+        "each card unit starts its own program",
+        "ops/ztatement-card-current.service",
+        "card_launch.py relay current",
+        "card_launch.py signer current",
+        PACKAGE,
+    ),
+    (
+        "staging refuses a config or unit with other content",
+        "ops/stage.py",
+        'assert not path.exists() or path.read_bytes() == data, f"{path} differs"',
+        "assert True",
+        STAGE,
+    ),
+    (
+        "staging keeps an existing ledger",
+        "ops/stage.py",
+        "        if not path.exists():\n            temp = ",
+        "        if True:\n            temp = ",
+        STAGE,
+    ),
+    (
+        "staging creates each user once",
+        "ops/stage.py",
+        "            ids(user, user)\n",
+        "            raise KeyError(user)\n",
+        STAGE,
+    ),
+    (
+        "staging checks that the signer and verifier pins agree",
+        "ops/stage.py",
+        'assert {k: signer.get(k) for k in pins} == pins, "signer and verifier pins"',
+        "assert True",
+        STAGE,
+    ),
+]
+
+
+def main():
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "-co", "--exclude-standard"],
+        cwd=here,
+        check=True,
+        capture_output=True,
+    ).stdout
+    survivors = 0
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in filter(None, listed.decode().split("\0")):
+            if (here / name).is_file():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(here / name, root / name)
+        (root / ".venv").symlink_to(
+            here / ".venv"
+        )  # the Node test starts .venv/bin/python
+        for label, path, old, new, *command in MUTANTS:
+            target = root / path
+            original = target.read_text()
+            if original.count(old) != 1:
+                raise SystemExit(f"mutation target not found exactly once: {label}")
+            target.write_text(original.replace(old, new))
+            try:
+                run = subprocess.run(
+                    *command
+                    or [[sys.executable, "-IB", "tests/approval/authorizer_test.py"]],
+                    check=False,
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+            finally:
+                target.write_text(original)
+            failed = [
+                line.removeprefix("FAIL ").rsplit(" (", 1)[0]
+                for line in run.stdout.splitlines()
+                if line.startswith("FAIL")
+            ]
+            if run.returncode == 0:
+                survivors += 1
+                print(f"SURVIVED {label}")
+            else:
+                errors = [line for line in run.stderr.splitlines() if "Error" in line]
+                evidence = "; ".join(failed) or (errors or run.stderr.splitlines())[-1]
+                print(f"CAUGHT {label}: {evidence}")
+    print(f"{len(MUTANTS) - survivors}/{len(MUTANTS)} mutants caught")
+    return 1 if survivors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

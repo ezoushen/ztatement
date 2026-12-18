@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.support.messages import row
-from ztatement.source.source_adapter import RakazoSource
+from ztatement.source.source_adapter import RakazoSource, card_body
 from ztatement.statements import check, digest, reference
 
 if __name__ == "__main__":
@@ -44,3 +44,52 @@ if __name__ == "__main__":
         assert not src.current("b", reference(body), digest(body))
         rows[mid] = original
     print("PASS exact text, account-only reply, parent and child provenance, mutation")
+
+    bot = {"role": "bot", "authorUserId": None, "botId": "zozo"}
+    cards = {"c": row("c", "卡片", 1) | bot, "r": row("r", "核准", 2, "c")}
+    src = RakazoSource(
+        cards.__getitem__, key, "lab", "person", "room", "lab-t3", "zozo"
+    )
+    body = check(key.public_key(), "source", src.proof("r"))
+    scope = {"issuer": "lab", "conversation": "room", "audience": "lab-t3"}
+    card = card_body(cards["c"] | {"text": "卡片"}, bot="zozo", **scope)
+    assert body["context"] == {
+        "origin": "account-only",
+        "replyTo": "c",
+        "parentDigest": digest(card),
+    }
+    assert card["subject"] == "bot:zozo" and card["context"] == {"origin": "bot"}
+    stock = RakazoSource(cards.__getitem__, key, "lab", "person", "room", "lab-t3")
+    for denied, mid in ((stock, "r"), (src, "c")):
+        try:
+            denied.proof(mid)
+        except ValueError:
+            continue
+        raise AssertionError(mid)
+    for mid, change in (
+        ("c", {"botId": "other-bot"}),
+        ("c", {"authorUserId": "person"}),
+        ("c", {"role": "user", "authorUserId": "person", "botId": None}),
+        ("c", {"clientNonce": "api:x"}),
+        ("c", {"threadId": "x"}),
+        ("c", {"replyToMessageId": "r"}),
+        ("c", {"original": False}),
+        ("c", {"createdAt": 3}),
+        ("r", bot),
+        ("r", {"clientNonce": "api:x", "apiAuthorized": True} | bot),
+        ("r", {"authorUserId": "x"}),
+        ("r", {"replyQuote": "核准"}),
+    ):
+        original = cards[mid]
+        cards[mid] = original | change
+        try:
+            src.proof("r")
+        except ValueError:
+            cards[mid] = original
+            continue
+        raise AssertionError((mid, change))
+    cards["c"] = cards["c"] | {"blocks": [{"kind": "text", "text": "改過"}]}
+    assert not src.current("r", reference(body), digest(body))
+    print(
+        "PASS designated bot root card as parent, bot and API replies refused, card revision"
+    )

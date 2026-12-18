@@ -19,7 +19,11 @@ from mcp.server.stdio import stdio_server
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ztatement.approval.acceptance import account_statement, validate_pins
+from ztatement.approval.acceptance import (
+    account_only_statement,
+    account_statement,
+    validate_pins,
+)
 from ztatement.mcp.signer_mcp import build
 from ztatement.statements import Signer, check, digest, require, validate
 
@@ -34,6 +38,19 @@ class AcceptanceSigner(Signer):
         require(all(body[k] == self.pins[k] for k in ("audience", "conversation")))
         approval = check(self.owner_key, "approve", proof["approval"])
         require(approval == {"sid": digest(body), "signer": self.pins["signer"]})
+        return super().sign(proof["source"])
+
+
+class AccountOnlySigner(Signer):
+    """One statement per plain account reply to a card. The source proof suffices: no owner UV."""
+
+    def sign(self, proof):
+        require(set(proof) == {"source"})
+        body = check(self.source_key, "source", proof["source"])
+        validate(body)
+        account_only_statement(body)
+        require(body["issued"] <= self.clock() < body["expires"])
+        require(all(body[k] == self.pins[k] for k in ("audience", "conversation")))
         return super().sign(proof["source"])
 
 
@@ -71,7 +88,8 @@ def load_service(path):
     require(key.public_key().public_bytes_raw().hex() == pins["signer"])
     source = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pins["source"]))
     require(ledger.is_file() and not ledger.is_symlink())
-    service = AcceptanceSigner(
+    profile = {"acceptance": AcceptanceSigner, "account-only": AccountOnlySigner}
+    service = profile[pins["profile"]](
         ledger,
         key,
         source,
@@ -79,11 +97,14 @@ def load_service(path):
         (pins["issuer"], pins["subject"]),
         lambda ref, sid: current(str(endpoint), source, ref, sid),
     )
+    single = service.db.execute(
+        "SELECT sql FROM sqlite_master WHERE name='single_statement'"
+    ).fetchone()
+    # The acceptance ledger admits one SID for life; the account-only ledger one SID per reply.
     require(
-        service.db.execute(
-            "SELECT sql FROM sqlite_master WHERE name='single_statement'"
-        ).fetchone()
-        == ("CREATE UNIQUE INDEX single_statement ON records((1))",)
+        single == ("CREATE UNIQUE INDEX single_statement ON records((1))",)
+        if pins["profile"] == "acceptance"
+        else single is None
     )
     service.pins = pins
     return service

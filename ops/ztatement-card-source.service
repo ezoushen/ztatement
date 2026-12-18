@@ -1,0 +1,33 @@
+# Rakazo host: the card source behind the mTLS relay. It reads the card provider's socket and signs
+# source proofs with /etc/ztatement-card/source.key (0600, ztatement-card-source). Index in StateDirectory.
+[Unit]
+Description=ztatement card source relay
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/ztatement-card/source.json
+
+[Service]
+Type=simple
+User=ztatement-card-source
+Group=ztatement-card-source
+StateDirectory=ztatement-card-source
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
+ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_launch.py relay source /etc/ztatement-card/source.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

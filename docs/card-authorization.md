@@ -1,0 +1,232 @@
+# Card authorization (proposal, not deployed)
+
+Purpose: when a workflow pauses for the owner, approve the paused action with the owner's own Rakazo reply. The reply goes to a card that a designated bot posted. A separate authorizer service binds that reply to one exact request and lets the workflow consume the approval once. The authorizer reads nothing from T3 and needs no T3 credential.
+
+Nothing here is installed. Real pins, keys, tokens, certificates and the Rakazo setup still require the owner's separate approval. The wire contract for the workflow is [authorizer-interface.md](authorizer-interface.md).
+
+## Flow
+
+1. The workflow gate calls `open` with `zloop_run`, `action`, `card`, `revision`, `target` and a TTL of at most 3600 s. The service stores the request and calls the bot's Rakazo inbound webhook with `{"event": "zloop-card", "request": "<id>"}`.
+2. The webhook starts the bot's card routine in the owner's direct thread with the bot. The routine calls `card(request)` and posts the text unchanged with Rakazo's `message_user` tool.
+   - It must not post the card as its final reply. That event carries no `seq`, may add step blocks, and is refused.
+   - `message_user` trims the text, redacts configured secret values, and cuts it past 500 UTF-16 units (`RAKAZO_MESSAGE_USER_MAX_CHARS`). So `open` refuses a request whose card would exceed 500 units.
+   - The card's first line is `zloop 授權請求 <id>`.
+3. The owner replies directly to that card in the Rakazo UI. Only the first direct reply to the card counts. `核准` approves; any other text rejects the request for good. Rakazo stores the card's first line as the reply's automatic `replyQuote`. That quote is accepted; a passage the owner picks is not.
+4. The reply starts a new bot run. That run sees only the quoted first line in `<reply_target>`, so it reads the id from it. It calls `card(request)` for the exact text and sends `submit(request, card)`. The authorizer then runs the whole chain itself:
+   - It checks that the text equals its own card text for the request.
+   - It asks the source, over the mTLS relay, to find the bot's only root card with that text inside the request window and the first direct reply to it. The source returns the reply's proof and the card's body.
+   - It has the account-only signer sign the proof.
+   - It checks the statement with the pinned verifier (`project_verify.py`, `account-only` profile).
+   - It relays a fresh signer status for the verifier's challenge.
+5. The gate calls `decision` with the same five fields. An approved request is re-checked against the source and the signer, then returned as `approved` once.
+
+The bot only relays. It sends a request id and a card text. Ids, authors and times come from the source, so a wrong card, a changed card or an answer to another card denies. The bot cannot produce an approval.
+
+## Components
+
+| Piece | Change |
+|---|---|
+| [source_adapter.py](../ztatement/source/source_adapter.py) | `card_body`, `RakazoSource(card_bot=…)` and `RakazoSource.card`. The parent may be a root card from the designated bot, with no API mark and no edits. The reply must still be the account's own message; bot replies are refused. |
+| [committed_source.py](../ztatement/source/committed_source.py) | When `cards=True`, projects bot card rows (no author, no API delegation). It accepts a reply's `replyQuote` only as the server's automatic preview: non-empty, equal to the committed `replyPreview.text`, and only on a reply. This is the rule the space-origin adapter uses. A root message must not carry a preview. |
+| [source_reader.py](../ztatement/source/source_reader.py) | Card mode (`"cards": true`, scope `space, group, thread, subject, bot`, `index`). `{"op": "card", "digest", "after", "before"}` finds the card by the SHA-256 of its text with `after <= createdAt < before` (at most 3600 s). It returns `{"source": proof, "card": body}` for the first direct reply and records ref → card and reply in the SQLite index. `{sid, ref, challenge}` re-reads that pair; an unknown ref is reported inactive. `group: null` means the account's direct thread with the bot. |
+| [rakazo_provider.mjs](../adapters/rakazo/rakazo_provider.mjs) | `resolveCardScope` and `createCardProvider`. A lookup reads at most 200 bot root messages in the window and refuses more. It needs exactly one with a single text block whose digest matches. It then takes the first direct reply by `seq`, from any author, and reads both records with the same history, event-gap and API-grant checks as the message provider. If that first reply is not the account's own, the read fails. For a DM, binding reads the bot's `conversationMode` and picks the shared thread or the owner's member thread. A mode switch keeps both threads, so it needs a new binding and new `conversation` pins. |
+| [ct_signer.py](../ztatement/approval/ct_signer.py) | `account-only` profile. The proof is `{"source"}` with no owner UV. The ledger holds one statement per reply and must not carry the `single_statement` index. The acceptance profile is unchanged. |
+| [t3_verify.py](../ztatement/mcp/t3_verify.py) / [acceptance.py](../ztatement/approval/acceptance.py) | `account-only` profile. It accepts only an `account-only` reply with `replyTo` and `parentDigest`, so API posts are refused. |
+| [authorizer/](../ztatement/authorizer/) | An independent HTTPS MCP service. `zloop` role: `open`, `decision`. `zozo` role: `card`, `submit`. Each bearer token maps to one role. The service keeps its state in SQLite and holds no source, signer or owner key. It holds the bot's webhook key. |
+
+## Authorizer rules
+
+- **Card text:** `submit` must carry exactly the service's own card text for the request. The source must find exactly one root card from the bot with that text inside `[issued_at, expires_at)`.
+- **First direct reply:** only the first direct reply to that card counts, whoever wrote it. If it is not the owner's plain UI reply (another account, the bot, an API post, a picked quote, edited or deleted), the request can no longer be approved. Later replies, other quotes and other messages never count.
+- **Reply text:** `核准` approves. Any other verified first reply makes the request `rejected`, and that is final.
+- **Statement:** both verifier calls pass, the statement is `account-only` with `active` status, and it is for that reply.
+- **Card binding:** `replyTo` is the card id the source returned. `parentDigest` equals the digest of the card rebuilt from the service's own text, scope and bot, with the source's card id and time.
+- **Request window:** `issued_at <= card createdAt <= reply issued < expires_at`.
+- **300 s window:** the statement must still be inside its own window when the service records it. The request must not have expired.
+- **Card length:** `open` refuses a card longer than 500 UTF-16 units. The length is 136 plus the five shown values ([interface](authorizer-interface.md#d-fields)).
+- **Fields:** a `target` integer must lie within ±(2^53 − 1), the range RFC 8785 carries exactly. Outside it, `open` and `decision` answer `invalid_arguments` instead of failing at the digest.
+- **Endpoint:** POST only. `GET` would hold an idle event stream open, so it and `DELETE` return `405`. A zloop error is exactly one code; a bot error is exactly `DENIED`.
+- **Decision:** zloop must send the same five fields, or the answer is `mismatch`. An approved request is re-checked before it is returned:
+  - source inactive (card or reply edited or deleted): `invalidated`
+  - signer inactive while the source is active (owner revocation): `revoked`
+  - re-check cannot finish: the `unavailable` error, and nothing changes
+  - deadline passed: `expired`
+  - otherwise `approved`, once; then `consumed`, which names the statement after the same re-check
+- **Reuse:** `open` with the same fields returns the request that is still open or approved and not expired, and retries a failed webhook.
+- **Single use:** one statement approves one request, and a request is consumed once. State survives restarts.
+- **Failures:** any failure or timeout in the source relay, signer, status relay or verifier denies `submit`. The request stays open, so the bot may retry inside the 300 s window.
+
+## Configuration
+
+`ztatement/authorizer/server.py config.json` with:
+
+| Key | Content |
+|---|---|
+| `host` | Exact Host header: the authority exactly as clients write it in their URL, with no port when their URL has none |
+| `bind`, `port` | Listener |
+| `cert`, `key` | TLS certificate and key paths |
+| `auth` | `{"zloop": sha256(token), "zozo": sha256(token)}` |
+| `peers` | Optional `{role: client IP}` |
+| `state` | Absolute SQLite path |
+| `verifier` | Path to account-only verifier pins (the `project_verify.py` format). Its `source` and `signer` keys also check the re-check at `decision`. |
+| `bot` | Card bot id |
+| `signer` | Signer Unix socket |
+| `relay` | `host`, `port`, `ca`, `cert`, `key` and `peer` for the mTLS source relay |
+| `webhook` | `url` (`https://<rakazo>/api/v1/bots/<bot>/webhook`), `secret` (absolute path to a 0600 file with the bot's webhook key) and optional `ca` |
+
+The webhook call sends `Authorization: Bearer <key>` and `Idempotency-Key: zloop-card-<id>`, with a 5 s timeout. A reply other than `200`, or `{"ignored": true}` (no routine started), counts as not notified.
+
+## Read-only checks of real Rakazo data
+
+Status: not performed. The agent has no read-only path to the real Rakazo instance. Reaching it needs access to the Rakazo host or the owner's Rakazo session, and both are outside the agent's bounds. Nothing was read, sent or changed. The facts below come from Rakazo's source (commit `3dc49200c`); the values still have to be read by the owner.
+
+| Item | Owner reads it with | What the source says | Effect |
+|---|---|---|---|
+| Bot conversation mode and DM thread | the bot panel's Conversations row, or `bots.get` → `conversationMode` | Default `shared`. `shared` uses the bot's shared thread; `private` uses the owner's member thread. A switch keeps both threads. The thread id is resolved on the host by `resolveCardScope` when the binding is made. | It becomes the `conversation` pin. A wrong pin finds no card, so nothing can be approved (fails closed). Do not switch the mode after binding. |
+| Bot creator | `bots.get` → `ownerId` | A webhook delivery runs only the creator's routines, in the creator's chat with the bot (`webhook-inbound.ts`). | It must be the owner. Otherwise the card lands in someone else's chat and cannot be approved. |
+| `CHAT_HISTORY_RETENTION_DAYS` | the Rakazo API process environment, on the host | Unset means messages are kept forever (the default). A whole number of days deletes older messages and events. | Unset or any whole number of days ≥ 1 is fine: a request lives at most 1 hour. Nothing to change. |
+| `RAKAZO_MESSAGE_USER_MAX_CHARS` | the same environment | Unset or invalid means 500. | It must be unset or ≥ 500. A smaller value cuts the card, its digest never matches, and nothing can be approved (fails closed). |
+| Other routines that match `zloop-card` | `routines.list` for the bot, or its routine list | A webhook trigger with no condition starts on every delivery. All matching routines of the creator run together in one run, with their prompts joined. | Every other active routine with its webhook trigger on needs a condition that does not match `zloop-card`. Otherwise its prompt runs alongside the card routine. |
+| The bot's MCP assignments | `mcp.assignments.list({botId})`, or Integrations | `mcp.assignments.replace` deletes the assignments it is not given. Allowed tools use the server's own names (`card`, `submit`). | List them before restricting (setup step 3). |
+| `message_user` approval in a webhook run | settled from source; no live check | `message_user` is one of the built-ins a webhook run may call without approval (`OUTSIDE_RUN_SAFE_BUILTIN_TOOLS` in `action-approval.ts`). MCP tools are gated: `submit` matches Rakazo's mutating-name pattern, and `card` is not a read-only name. An Allow rule passes an MCP call in a webhook run. Allow rules are ignored only for screenshots, bot-fleet writes and routine writes made after outside content. | No rule is needed for `message_user`. Both MCP tools need Allow rules (setup step 4). Without one, the routine's `card` call waits on an approval that expires after 30 minutes. The owner-started `submit` run would wait for the owner and could miss the 300 s window. |
+
+## Deployment inventory (not deployed)
+
+Two hosts. The Rakazo host runs Rakazo's database, the card provider and the card source. The authorizer host runs the authorizer, the signer and the status relay. Rakazo reaches the authorizer through the authorizer host's existing HTTPS entry, with a publicly trusted certificate. Nothing below exists on any host yet. Every key and token is generated on the host that uses it and stays there. None goes into a chat, a repository or a ticket.
+
+### Packaging
+
+`ops/package.py` builds two bundles from a committed revision. Each holds its files, the unit templates with the revision filled in, `REVISION`, `ROLE`, `vendor/` and a `MANIFEST` of SHA-256 sums. Every unit runs `/usr/bin/python3 -IB /opt/ztatement/card-v1/<revision>/ops/card_launch.py <program> <config>`. The launcher puts the release and its `vendor/` first on the path, so nothing outside the release is imported.
+
+| Bundle | Host | Python, dependencies | Unit | User, group | Command | Config |
+|---|---|---|---|---|---|---|
+| `card-source` | Rakazo host | 3.12, `ops/source312.txt` | `ztatement-card-source.service` | `ztatement-card-source` | `relay source` | `/etc/ztatement-card/source.json` |
+| `card-authorizer` | authorizer host | 3.13, `uv.lock` | `ztatement-card-authorizer.service` | `ztatement-authorizer` | `authorizer` | `/etc/ztatement-card/authorizer.json` |
+| | | | `ztatement-card-signer.socket` + `ztatement-card-signer@.service` | `ztatement-signer`; socket group `ztatement-authorizer` | `signer`, one process per connection | `/etc/ztatement-card/signer.json` |
+| | | | `ztatement-card-current.service` | `ztatement-relay`, group `ztatement-signer` | `relay current` | `/etc/ztatement-card/current.json` |
+
+The units check `MANIFEST` before they start, except the per-connection signer: its release is the one the authorizer already checked. All units have an empty capability set, a read-only system, private `/tmp` and devices, and no core dumps. The signer may open only Unix sockets. The authorizer reaches the verifier through the same launcher.
+
+Not packaged: the card provider's host process (row 1). `adapters/rakazo/rakazo_provider.mjs` is in the `card-source` bundle, but there is no launcher for it on the Rakazo host. How it gets read access to the scoped thread is not designed either. It needs the same kind of owner-approved grant that the Space origin has.
+
+### Host facts
+
+`ops/checks/card_facts.sh authorizer|rakazo` prints, read-only and as root, the facts the open choices depend on:
+- the OS, the systemd version and the Python versions;
+- the tailnet name and address, and the listening ports;
+- existing ztatement units, and whether the card users and paths are free;
+- on the authorizer host, the receiver's certificates and the receiver guard's rules;
+- on the Rakazo host, whether each container sets `MCP_ALLOW_PRIVATE_ENDPOINT`.
+
+It prints no secret. Keys are only stat'ed, certificates show their public fields, and container environments show only that one variable.
+
+### Staging
+
+`stage_card(role, revision, sha256, archive, configs)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
+- `card-source`: `source.json`
+- `card-authorizer`: `authorizer.json`, `verifier.json` (the pins), `signer.json` and `current.json`
+
+It runs these steps in order and stops at the first failure:
+1. Check the machine type and the Python version: 3.12 for `card-source`, 3.13 for `card-authorizer`.
+2. Check the config files against the paths the units fix:
+   - the signer socket and the pins path;
+   - the state, ledger and status-socket directories, and the source index;
+   - the same pins in `signer.json` and `verifier.json`;
+   - the same relay host, port and peer for the authorizer and the status relay.
+3. Unpack the release into `/opt/ztatement/card-v1/<revision>`, with the same checks as the other roles.
+4. Refuse if an installed config or unit already has other content. Replacing one is a deliberate step.
+5. Import the role's programs from the release as `nobody`.
+6. Create the missing system users, each with its own group and no login shell.
+7. Run `systemd-analyze verify` on the release's units.
+8. Place the files:
+   - the configs: owner root, the unit's group, mode 0640;
+   - the signer's empty ledger: mode 0600; an existing ledger keeps its content;
+   - the units, in `/etc/systemd/system`: mode 0644.
+
+It does not reload systemd and does not enable or start a unit. It creates no key, certificate, token or pin. Those files must be in place before the units are enabled.
+
+### Items
+
+| # | Item | Where | Made by | Form |
+|---|---|---|---|---|
+| 1 | Card provider: the Node host process with Rakazo's database client | Rakazo host | operator, after the owner approves reading Rakazo rows | a read-only database role for the scoped thread; the process reads the owner's replies to the bot by design |
+| 2 | Source key (Ed25519) | Rakazo host | generated on the host | 32-byte file, 0600, `ztatement-card-source`; public hex → pins `source` |
+| 3 | Source index | Rakazo host | created by the reader | SQLite in `/var/lib/ztatement-card-source` |
+| 4 | Relay mTLS identities: one for the source, and one client identity on the authorizer host | both hosts | generated on each host (as `ops/provision.py` does for the Space relay) | EC P-256 certificate and key, 0600; each side pins the other's SHA-256 fingerprint. The source pins a single peer, so the authorizer and the status relay share the client identity: one copy for each user. |
+| 5 | Status relay socket (`current`) | authorizer host | the relay, in `/run/ztatement-card-current` (0750) | Unix socket, 0660, owner `ztatement-relay`, group `ztatement-signer` |
+| 6 | Signer key (Ed25519) | authorizer host | generated on the host | 32-byte file, 0600, `ztatement-signer`; public hex → pins `signer` |
+| 7 | Owner revocation key (public) | signer config `owner` | **the owner** | the owner's own Ed25519 key. Its private half never leaves the owner. This is first trust and cannot be generated for the owner. |
+| 8 | Signer ledger | authorizer host | created empty at install; the signer refuses a missing ledger | `/var/lib/ztatement-card-signer/ledger.db`, 0600, without the `single_statement` index |
+| 9 | Signer socket | authorizer host | `ztatement-card-signer.socket` | `/run/ztatement-card-signer/sign.sock`, 0660, owner root, group `ztatement-authorizer` |
+| 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience`, `signer` (6), `source` (2) |
+| 11 | Authorizer TLS certificate and key | authorizer host | the receiver's Tailscale certificate (`/etc/ztatement-space/<name>.crt` and `.key`) | publicly trusted. The key must reach `ztatement-authorizer`. `ztatement-renew` restarts only the receiver after a renewal, so the authorizer needs its own restart. |
+| 12 | `zloop` and `zozo` bearer tokens | authorizer host | generated on the host: 32 random bytes each, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop token is copied to the zloop host's `token_file` (0600). The owner enters the zozo token in Rakazo (owner step 2). |
+| 13 | Authorizer state | authorizer host | created by the service | SQLite in `/var/lib/ztatement-card-authorizer`, 0700 |
+| 14 | Webhook key file | authorizer host | **the owner** reveals it in Rakazo; written on the host | `/etc/ztatement-card/rakazo-webhook.key`, regular file, 0600, `ztatement-authorizer` |
+
+## Rakazo setup (not done)
+
+Split by who can do it. Every step needs the components above to be running first.
+
+**The owner in the Rakazo UI** (needs the bot creator's own account):
+
+1. **Confirm the bot.** Read `ownerId` and `conversationMode` (read-only checks above). Stop if `ownerId` is not the owner.
+2. **Add the MCP server.** Integrations → Manage MCP servers → Add server:
+   - type: HTTP
+   - name: `ztatement-authorizer`. Note the slug Rakazo derives from it; tool names become `mcp__<slug>__card` and `mcp__<slug>__submit`.
+   - Server URL: `https://<authorizer host>:<port>/mcp`. Rakazo resolves the name and refuses a private or tailnet address (100.64.0.0/10) unless `MCP_ALLOW_PRIVATE_ENDPOINT=true` is set on its API and worker.
+   - Advanced: header name `Authorization`, value `Bearer <zozo token>`
+   - Bots: untick All bots, tick only the card bot
+3. **Allow only the two tools.** Call `mcp.assignments.list({botId})`. Then call `mcp.assignments.replace({botId, assignments})`, giving every listed assignment unchanged except the new server's entry: `{"serverId": "<new server id>", "allowAllTools": false, "allowedTools": ["card", "submit"]}`.
+4. **Allow rules.** In Settings → Approvals, or in the server's Tool permissions, add one Allow rule (match kind `tool`, effect `always_allow`) for `mcp__<slug>__card` and one for `mcp__<slug>__submit`. Change nothing else.
+5. **Webhook key.** After the card routine exists (ZoZo step 1, or the owner creates it from the same parameters), open it in the routine editor and choose Show key. Write the key into the host file in inventory row 14 through the operator's secure channel. Record the URL shown (`https://<rakazo host>/api/v1/bots/<bot id>/webhook`) as `webhook.url`. Only the creator can reveal the key, and the bot must never see it.
+6. **Other routines.** In the bot's routine list, give every other active routine whose webhook trigger is on a condition that does not match `zloop-card`, or turn that trigger off.
+7. **Approve ZoZo's two changes** when Rakazo asks (ZoZo steps 1 and 2), after checking the text below.
+
+**ZoZo in a chat the owner starts with it** (its own tools; each change goes through the owner's approval):
+
+1. **Create the card routine** with `schedule_create`:
+   - events only, no timing: `on: {"webhook": {"contains": ["zloop-card"]}}`
+   - `inChat: false`
+   - prompt: "Read `request` from the inbound webhook payload. Call `card` with it and post the returned `text` with `message_user`, unchanged and with nothing added. Then stop. Do not call `submit`."
+
+   The routine must belong to the bot's creator, so the owner starts this chat. Through the API, the same routine is `webhookEnabled: true`, `active: true`, `eventFilters: {"webhook": {"where": {"event": ["zloop-card"]}}}`.
+2. **Add the standing instruction** with `update_bot`. Read the current instructions first; the result must stay within 20 000 characters. Append: "When the owner replies to a message whose first line is `zloop 授權請求 <id>`, take the id from that quoted line, call `card` with it, and call `submit` with the same id and the returned `text`, unchanged. Do not paraphrase it, do not post it again, and do not call `submit` for anything else."
+
+ZoZo cannot add MCP servers, restrict assignments, add Allow rules or reveal the webhook key. It must not handle any token or key.
+
+**Leave as is:** the conversation mode after binding; `RAKAZO_MESSAGE_USER_MAX_CHARS` unset or ≥ 500; `CHAT_HISTORY_RETENTION_DAYS`. The first end-to-end round posts a real card and needs its own approval.
+
+## Tests
+
+- `tests/approval/authorizer_test.py` is part of `tests/check.sh`. Its matrix covers:
+  - the positive path and the webhook call
+  - reuse, webhook retry and expiry at `open`
+  - null and object targets, and every argument error
+  - changed fields (`mismatch`), replay and restart
+  - a changed, duplicated, early, late or unanswered card
+  - a first reply from another account or from the bot, a refusal as the first reply, and a later `核准`
+  - bot, API, foreign-account, quoted, edited and deleted replies
+  - revocation, an unpinned signer and late statements
+  - `invalidated`, `revoked`, `expired` and `unavailable` at `decision`
+  - each relay failing
+- It then runs the production chain: webhook over HTTPS, mTLS relay, socket-activated signer, verifier subprocess and HTTPS roles with their error codes.
+- `tests/rakazo/provider_card_test.mjs` drives the Node provider through the Python reader. It covers the lookup by digest and window, the first-reply rule, duplicate cards and the 200-row limit.
+- `tests/ops/card_package_test.py` builds both bundles from a disposable repository. It checks the manifest and the unit commands, imports every program from the bundle alone, and starts the verifier with the base interpreter and only the bundle's `vendor/`.
+- `tests/ops/card_stage_test.py` stages both bundles into a disposable root, using a host that records commands and creates users in memory. It covers:
+  - the files placed, with their modes;
+  - the users created, once;
+  - a kept ledger;
+  - refused configs, refused changed files, and a failed import check or verify, after which nothing has been placed.
+- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test, the packaging test or the staging test.
+
+## Limits
+
+- The bot must submit within 300 s of the owner's reply. Otherwise the statement is out of its window, and the request can only expire, because a later reply never counts.
+- If the card is never posted, or the owner never answers, `decision` stays `pending` until the deadline.
+- **Clocks.** The Rakazo host, the signer and the authorizer must keep NTP time. A reply's time comes from the Rakazo host, and the signer refuses a reply stamped in its future. If the Rakazo clock runs `d` seconds ahead, a reply cannot be signed for its first `d` seconds, and the 300 s window shrinks by `d`. The workflow host's skew only moves its own local expiry check; the service's clock decides `decision`.
+- **Lost approval (decided: recoverable by zloop).** If zloop loses the answer after `decision` consumed the approval, its retry reads `consumed` with the statement, re-checked as still active. zloop takes it only if its own record shows no approval taken, the statement is unused locally, and its clock is before the deadline. Otherwise it refuses the replay and opens a new request ([interface](authorizer-interface.md#f-consumption)). Single use now rests on zloop's local record as well as the service's state.
+
+## Residual risk
+
+An `account-only` reply proves the owner's account wrote it in the Rakazo UI. It does not prove a person was present. Anyone or anything that drives the owner's signed-in Rakazo session can approve. API posts are refused only when Rakazo marks them (`api:` nonce).
