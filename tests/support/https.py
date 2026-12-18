@@ -51,7 +51,12 @@ def certificate(root, *, dns=None, common_name="127.0.0.1"):
 async def client(url, token, trust):
     async with (
         httpx.AsyncClient(
-            verify=trust, trust_env=False, headers={"Authorization": "Bearer " + token}
+            verify=trust,
+            trust_env=False,
+            headers={"Authorization": "Bearer " + token},
+            # Tool calls can run the card chain (signer and verifier subprocesses); httpx's 5 s default
+            # is shorter than the server's own budget, so a slow host fails the client first.
+            timeout=httpx.Timeout(90.0, connect=10.0),
         ) as http,
         streamable_http_client(url, http_client=http) as (read, write, _),
         ClientSession(read, write) as session,
