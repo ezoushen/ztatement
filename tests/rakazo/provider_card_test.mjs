@@ -18,7 +18,7 @@ const card = {
   authorUserId: null,
   role: "bot",
   botId: scope.bot,
-  clientNonce: null,
+  clientNonce: "user-progress:run-1:0:mjb8x2k0:5f3a9c1e",
   seq: 3,
   replyToMessageId: null,
   replyQuote: null,
@@ -35,8 +35,10 @@ const reply = {
   clientNonce: "54ce24bd-7208-42ce-a02b-ed7fbce2fcb8",
   seq: 4,
   replyToMessageId: card.id,
+  replyQuote: "zloop 授權請求",
   blocks: [{ kind: "text", text: "核准" }],
 };
+const preview = { role: "bot", botId: scope.bot, text: "zloop 授權請求" };
 const events = {
   card: { seq: 5, payload: { messageId: "card", seq: 3, role: "bot", blocks: card.blocks } },
   answer: {
@@ -46,8 +48,11 @@ const events = {
       seq: 4,
       role: "user",
       blocks: reply.blocks,
+      author: { id: scope.subject, name: "Person" },
+      runIds: ["run-2"],
       replyToMessageId: "card",
-      author: { id: scope.subject },
+      replyQuote: reply.replyQuote,
+      replyPreview: preview,
     },
   },
 };
@@ -125,24 +130,47 @@ const authorize = async (transaction, request, mode) => {
   return { authorized: allowed, historyComplete: retained, apiGrants: grant ? [grant] : [] };
 };
 
-// Binding: group null selects exactly one direct thread; a group id keeps the group shape.
+// Binding: group null selects the direct thread of the bot's conversationMode. After a mode switch
+// Rakazo keeps both direct threads, so matching either shape would be ambiguous.
+let mode = "shared";
 const lookups = [];
 const binding = {
+  bot: {
+    async findFirst({ where, select }) {
+      assert.deepEqual(where, { id: scope.bot, spaceId: scope.space, archivedAt: null });
+      assert.deepEqual(select, { conversationMode: true });
+      return mode === "missing" ? null : { conversationMode: mode };
+    },
+  },
   thread: {
     async findMany({ where, select, take }) {
       lookups.push(where);
       assert.deepEqual(select, { id: true, spaceId: true });
       assert.equal(take, 2);
-      return where.groupId === "missing" ? [] : [{ id: where.groupId ? "group-room" : scope.thread, spaceId: where.spaceId }];
+      if (typeof where.groupId === "string")
+        return where.groupId === "missing" ? [] : [{ id: "group-room", spaceId: where.spaceId }];
+      assert.equal(where.groupId, null);
+      const shared = where.botId === scope.bot && where.memberUserId === null && where.memberBotId === null;
+      const member = where.botId === null && where.memberBotId === scope.bot && where.memberUserId === subject;
+      return [
+        ...(shared || where.OR ? [{ id: scope.thread, spaceId: where.spaceId }] : []),
+        ...(member || where.OR ? [{ id: "member-room", spaceId: where.spaceId }] : []),
+      ];
     },
   },
 };
 const { thread, subject, ...locator } = scope;
 assert.deepEqual(await resolveCardScope(binding, locator, subject), scope);
-assert.equal(lookups[0].OR[1].memberUserId, subject);
+mode = null;
+assert.deepEqual(await resolveCardScope(binding, locator, subject), scope);
+mode = "private";
+assert.deepEqual(await resolveCardScope(binding, locator, subject), { ...scope, thread: "member-room" });
+mode = "missing";
+await assert.rejects(resolveCardScope(binding, locator, subject));
+mode = "shared";
 const grouped = await resolveCardScope(binding, { ...locator, group: "g1" }, subject);
 assert.deepEqual(grouped, { ...scope, group: "g1", thread: "group-room" });
-assert.equal(lookups[1].group.members.some.botId, scope.bot);
+assert.equal(lookups.at(-1).group.members.some.botId, scope.bot);
 await assert.rejects(resolveCardScope(binding, { ...locator, group: "missing" }, subject));
 await assert.rejects(resolveCardScope(binding, locator, null));
 await assert.rejects(resolveCardScope(binding, { ...locator, parent: "card" }, subject));
@@ -242,9 +270,16 @@ try {
   assert.ok((await read(proofs)).error);
   reply.clientNonce = nonce;
   grant = null;
+  // Only the automatic preview of the card is accepted as a quote; a picked passage is refused.
+  reply.replyQuote = events.answer.payload.replyQuote = "編號: 1";
+  assert.ok((await read(proofs)).error);
+  reply.replyQuote = events.answer.payload.replyQuote = preview.text;
+  events.answer.payload.replyPreview = { ...preview, text: "other" };
+  assert.ok((await read(proofs)).error);
+  events.answer.payload.replyPreview = preview;
   assert.equal((await read(proofs)).source.body.context.origin, "account-only");
   console.log(
-    "PASS card provider: direct bot thread, root bot card and direct reply, live status by ref, edits, scope, access, gap, API grant per card",
+    "PASS card provider: DM thread by conversationMode (both threads present), message_user card, UI reply with automatic preview only, live status by ref, edits, scope, access, gap, API grant per card",
   );
 } finally {
   server.close();

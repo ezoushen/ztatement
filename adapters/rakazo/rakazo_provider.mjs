@@ -20,8 +20,10 @@ const select = {
   createdAt: true,
 };
 
-// A null group selects the account's direct thread with the bot: shared or the member's own.
-function threadWhere({ space, group, bot, subject }) {
+// A null group selects the account's direct thread with the bot. Rakazo keeps the shared thread
+// for conversationMode "shared" and a member thread for "private"; a switch leaves both rows, so
+// binding picks by the bot's current mode. Reads within a bound thread accept either shape.
+function threadWhere({ space, group, bot, subject }, mode) {
   const active = { spaceId: space, archivedAt: null };
   if (group !== null)
     return {
@@ -33,16 +35,16 @@ function threadWhere({ space, group, bot, subject }) {
         members: { some: { botId: bot, bot: active } },
       },
     };
-  return {
+  const shared = { botId: bot, bot: active, memberUserId: null, memberBotId: null };
+  const member = { botId: null, memberBotId: bot, memberBot: active, memberUserId: subject };
+  const direct = {
     spaceId: space,
     groupId: null,
     helperBotId: null,
     externalConversationId: null,
-    OR: [
-      { botId: bot, bot: active, memberUserId: null, memberBotId: null },
-      { botId: null, memberBotId: bot, memberBot: active, memberUserId: subject },
-    ],
   };
+  if (mode === undefined) return { ...direct, OR: [shared, member] };
+  return { ...direct, ...(mode === "private" ? member : shared) };
 }
 
 async function readRecord(tx, scope, id, author) {
@@ -218,8 +220,18 @@ export async function resolveCardScope(client, locator, subject) {
   ) {
     throw new Error("Incomplete card binding");
   }
+  let mode;
+  if (group === null) {
+    const owner = await client.bot.findFirst({
+      where: { id: bot, spaceId: space, archivedAt: null },
+      select: { conversationMode: true },
+    });
+    if (!owner) throw new Error("Bot unavailable");
+    // Rakazo treats any mode other than "private" as shared.
+    mode = owner.conversationMode === "private" ? "private" : "shared";
+  }
   const threads = await client.thread.findMany({
-    where: { ...threadWhere({ space, group, bot, subject }), spaceId: space },
+    where: { ...threadWhere({ space, group, bot, subject }, mode), spaceId: space },
     select: { id: true, spaceId: true },
     take: 2,
   });

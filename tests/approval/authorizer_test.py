@@ -68,15 +68,44 @@ def iso(seconds):
     return stamp.replace("+00:00", "Z")
 
 
+def excerpt(text):
+    """Rakazo's reply preview text: the first nonblank trimmed line, capped at 280."""
+    lines = (line.strip() for line in text.replace("\r\n", "\n").split("\n"))
+    return next((line for line in lines if line), "")[:280]
+
+
 class World:
-    """Committed Rakazo rows and their creation events, as the host provider returns them."""
+    """Committed Rakazo rows and creation events in their stored shape.
+
+    The card is a bot `message_user` post: one text block, a `user-progress:` nonce and no reply
+    fields. A UI reply carries the server's automatic quote of the card (`replyQuote` equal to
+    `replyPreview.text`), the author and the run ids. `callId` exists only for `call:` nonces.
+    """
 
     def __init__(self):
         self.records, self.seq = {}, 0
 
-    def post(self, mid, text, created, *, parent=None, bot=None, api=False, **message):
+    def post(
+        self, mid, text, created, *, parent=None, bot=None, api=False, quote=True,
+        payload=None, **message,
+    ):  # fmt: skip
         self.seq += 1
-        nonce = None if bot else ("api:" if api else "") + str(uuid.uuid4())
+        if bot:
+            run = "run-" + uuid.uuid4().hex[:12]
+            nonce = f"user-progress:{run}:0:{int(time.time() * 1000):x}:{uuid.uuid4().hex[:8]}"
+        else:
+            nonce = ("api:" if api else "") + str(uuid.uuid4())
+        preview = None
+        if parent is not None and not bot and quote:
+            replied = self.records[parent]["message"]
+            preview = {
+                "role": replied["role"],
+                "text": excerpt(replied["blocks"][0]["text"]),
+            }
+            if replied["botId"]:
+                preview["botId"] = replied["botId"]
+            else:
+                preview["author"] = {"id": replied["authorUserId"], "name": "Person"}
         row = {
             "id": mid,
             "threadId": THREAD,
@@ -87,22 +116,26 @@ class World:
             "authorUserId": None if bot else SUBJECT,
             "clientNonce": nonce,
             "replyToMessageId": parent,
-            "replyQuote": None,
+            "replyQuote": preview["text"] if preview else None,
             "replyQuotes": None,
             "createdAt": iso(created),
         } | message
-        payload = {k: row[k] for k in ("seq", "role", "blocks")} | {"messageId": mid}
+        stored = {k: row[k] for k in ("seq", "role", "blocks")} | {"messageId": mid}
         for k in ("replyToMessageId", "replyQuote", "replyQuotes"):
             if row[k] is not None:
-                payload[k] = row[k]
+                stored[k] = row[k]
         if row["role"] == "user":
-            payload["author"] = {"id": row["authorUserId"]}
+            stored["author"] = {"id": row["authorUserId"], "name": "Person"}
+            stored["runIds"] = ["run-" + uuid.uuid4().hex[:12]]
+        if preview is not None:
+            stored["replyPreview"] = preview
+        stored |= payload or {}
         event = {
             "spaceId": SPACE,
             "threadId": row["threadId"],
             "botId": BOT,
             "type": "thread.message.created",
-            "payload": payload,
+            "payload": {k: v for k, v in stored.items() if v is not None},
         }
         entry = {"message": row, "history": [event], "complete": True, "active": True}
         if api:
@@ -195,6 +228,19 @@ def prepared(auth, world, *, ttl=1800, fields=REQUEST, offset=0, shown=None, pos
     auth.posted(request["id"], *(posted or (lambda c, at: (c, iso(at))))(card, created))
     world.post(answer, reply, created, parent=card, **(reply_with or {}))
     return request, card, answer
+
+
+def sized(units, tail=""):
+    """REQUEST padded so that its card text is exactly `units` UTF-16 units long."""
+    sample = card_text(
+        REQUEST | {"id": "0" * 32, "expires_at": 0, "target": REQUEST["target"] + tail}
+    )
+    extra = units - len(sample.encode("utf-16-le")) // 2
+    card, target = (
+        REQUEST["card"] + "x" * (extra // 2),
+        REQUEST["target"] + "y" * (extra - extra // 2),
+    )
+    return REQUEST | {"card": card, "target": target + tail}
 
 
 async def attempt(auth, world, **kwargs):
@@ -377,13 +423,23 @@ async def matrix(root):
             ("API post on the owner's account: signer refuses", "signer refused", {"reply_with": {"api": True}}),
             ("another account replies", "source refused", {"reply_with": {"authorUserId": "someone-else"}}),
             ("reply in another conversation", "source refused", {"reply_with": {"threadId": "other-room"}}),
-            ("partial quote reply", "source refused", {"reply_with": {"replyQuote": "核准"}}),
+            ("user-picked passage instead of the automatic preview", "source refused",
+             {"reply_with": {"replyQuote": "動作: phase-advance", "payload": {"replyQuote": "動作: phase-advance"}}}),
+            ("quote without the committed preview", "source refused", {"reply_with": {"payload": {"replyPreview": None}}}),
+            ("preview that differs from the quote", "source refused",
+             {"reply_with": {"payload": {"replyPreview": {"role": "bot", "botId": BOT, "text": "其他"}}}}),
+            ("empty server quote", "source refused", {"reply_with": {"replyQuote": "", "payload": {"replyQuote": ""}}}),
             ("multiple quotes", "source refused", {"reply_with": {"replyQuotes": [{"messageId": "x"}]}}),
+            ("reply sent from a call (call: nonce with callId)", "source refused",
+             {"reply_with": {"clientNonce": f"call:c1:{uuid.uuid4()}", "payload": {"callId": "c1"}}}),
+            ("plain reply without a quote is still accepted", "approved", {"reply_with": {"quote": False}}),
             ("reply with extra text", PHRASE, {"reply": "核准，但先等等"}),
             ("refusal reply", PHRASE, {"reply": "不要"}),
             ("card from another bot", "source refused", {"card_with": {"bot": "other-bot"}}),
             ("parent is the owner's own message", "source refused", {"card_with": {"bot": None}}),
             ("card that is itself a reply", "source refused", {"card_with": {"replyToMessageId": card_a}}),
+            ("root card carrying a reply preview", "source refused",
+             {"card_with": {"payload": {"replyPreview": {"role": "user", "text": "x"}}}}),
         ):  # fmt: skip
             report(label, await attempt(auth, world, **kwargs), want)
         chain.signer = loose
@@ -483,6 +539,22 @@ async def matrix(root):
         report("API post passes acceptance verification; the authorizer refuses",
                await attempt(auth, world, reply_with={"api": True}), "not an account-only reply")  # fmt: skip
         chain.signer, chain.verify = signer, verify
+
+        print(
+            "== F. card length (Rakazo cuts message_user posts past 500 UTF-16 units)"
+        )
+        report(
+            "card of exactly 500 units is accepted end to end",
+            await attempt(auth, world, fields=sized(500)),
+            "approved",
+        )
+        for label, fields in (("card of 501 units refused at open", sized(501)),
+                              ("emoji counts as two units (500 code points, 501 units)", sized(501, "😀"))):  # fmt: skip
+            try:
+                auth.open(1800, **fields)
+                report(label, "opened", "card text too long")
+            except Denied as error:
+                report(label, str(error), "card text too long")
 
         print("== G2/G3. ref index and account-only ledger")
         unknown = {k: token_hex(32) for k in ("sid", "ref", "challenge")}

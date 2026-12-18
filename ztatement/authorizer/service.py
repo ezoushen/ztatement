@@ -20,6 +20,8 @@ APPROVE = "核准"
 FIELDS = ("zloop_run", "action", "card", "revision", "target")
 MAX_TTL = 3600
 CHAIN_SECONDS = 60
+# Rakazo truncates a bot message_user post past 500 UTF-16 units; a cut card never matches.
+CARD_MAX = 500
 ID = "[A-Za-z0-9_-]{1,192}"
 FIELD = "[^\x00-\x1f\x7f]{1,256}"
 STAMP = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"
@@ -106,6 +108,8 @@ class Authorizer:
         request = dict(
             fields, id=secrets.token_hex(16), issued_at=now, expires_at=now + ttl
         )
+        if len(card_text(request).encode("utf-16-le")) // 2 > CARD_MAX:
+            raise Denied("card text too long")
         self.db.execute(
             "INSERT INTO requests (id, request, state) VALUES (?, ?, 'open')",
             (request["id"], json.dumps(request, sort_keys=True)),

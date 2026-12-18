@@ -92,6 +92,19 @@ class CommittedSource:
                     for k in ("replyToMessageId", "replyQuote", "replyQuotes")
                 )
             )
+            if self.cards:
+                # An ordinary reply quotes the server's preview of its parent; a picked passage differs.
+                preview = payload.get("replyPreview")
+                if row["replyToMessageId"] is None:
+                    require("replyPreview" not in payload)
+                elif row["replyQuote"] is not None:
+                    require(
+                        type(row["replyQuote"]) is str
+                        and row["replyQuote"]
+                        and type(preview) is dict
+                        and row["replyQuote"] == preview.get("text")
+                    )
+                    row = row | {"replyQuote": None}
             return row
 
         return RakazoSource(

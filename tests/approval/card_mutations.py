@@ -1,7 +1,8 @@
-"""Mutation check for the card authorization rules: each mutant must make authorizer_test.py fail.
+"""Mutation check for the card authorization rules: each mutant must make its test fail.
 
 Run from the checkout with `.venv/bin/python -IB tests/approval/card_mutations.py`. It mutates a
-temporary copy of the working tree, never the checkout. Not part of tests/check.sh (about 20 seconds).
+temporary copy of the working tree, never the checkout. Not part of tests/check.sh (about 25 seconds).
+Mutants run tests/approval/authorizer_test.py unless they name the Node provider test.
 """
 
 import shutil
@@ -12,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 here = Path(__file__).resolve().parents[2]
 SERVICE = "ztatement/authorizer/service.py"
+NODE = ["node", "tests/rakazo/provider_card_test.mjs"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -127,6 +129,25 @@ MUTANTS = [
         "else single is None",
         "else True",
     ),
+    (
+        "automatic preview only, never a picked passage",
+        "ztatement/source/committed_source.py",
+        'and row["replyQuote"] == preview.get("text")',
+        "",
+    ),
+    (
+        "500-unit card limit at open",
+        SERVICE,
+        "> CARD_MAX:",
+        "> 10**9:",
+    ),
+    (
+        "DM thread bound by conversationMode",
+        "adapters/rakazo/rakazo_provider.mjs",
+        "where: { ...threadWhere({ space, group, bot, subject }, mode), spaceId: space },",
+        "where: { ...threadWhere({ space, group, bot, subject }), spaceId: space },",
+        NODE,
+    ),
 ]
 
 
@@ -144,7 +165,10 @@ def main():
             if (here / name).is_file():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(here / name, root / name)
-        for label, path, old, new in MUTANTS:
+        (root / ".venv").symlink_to(
+            here / ".venv"
+        )  # the Node test starts .venv/bin/python
+        for label, path, old, new, *command in MUTANTS:
             target = root / path
             original = target.read_text()
             if original.count(old) != 1:
@@ -152,7 +176,8 @@ def main():
             target.write_text(original.replace(old, new))
             try:
                 run = subprocess.run(
-                    [sys.executable, "-IB", "tests/approval/authorizer_test.py"],
+                    *command
+                    or [[sys.executable, "-IB", "tests/approval/authorizer_test.py"]],
                     check=False,
                     cwd=root,
                     capture_output=True,
@@ -170,7 +195,8 @@ def main():
                 survivors += 1
                 print(f"SURVIVED {label}")
             else:
-                evidence = "; ".join(failed) or run.stderr.strip().splitlines()[-1]
+                errors = [line for line in run.stderr.splitlines() if "Error" in line]
+                evidence = "; ".join(failed) or (errors or run.stderr.splitlines())[-1]
                 print(f"CAUGHT {label}: {evidence}")
     print(f"{len(MUTANTS) - survivors}/{len(MUTANTS)} mutants caught")
     return 1 if survivors else 0
