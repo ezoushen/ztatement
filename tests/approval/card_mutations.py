@@ -282,6 +282,13 @@ MUTANTS = [
         STAGE,
     ),
     (
+        "staging requires the card source's audience in the pins",
+        "ops/stage.py",
+        'assert pins["audience"] == CARD_AUDIENCE, "verifier audience"',
+        'assert True, "verifier audience"',
+        STAGE,
+    ),
+    (
         "staging requires the authorizer's TLS pair from its runtime copy",
         "ops/stage.py",
         'assert tls == (RUNTIME + "/tls.crt", RUNTIME + "/tls.key"), "TLS runtime copy"',

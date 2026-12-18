@@ -131,6 +131,9 @@ LEDGER = "/var/lib/ztatement-card-signer/ledger.db"
 # The authorizer unit copies the linked TLS pair here at each start, readable by the service only.
 RUNTIME = "/run/ztatement-card-authorizer"
 PROVIDER = "/run/ztatement-card/provider.sock"
+# Card statements carry the card source's fixed audience (source_reader.AUDIENCE), and the
+# authorizer's verifier accepts no other. It is not the site profile's audience.
+CARD_AUDIENCE = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001"
 CARD = {
     "card-source": {
         "python": "3.12",
@@ -191,6 +194,7 @@ def card_configs(role, configs):
     assert signer["current"] == current["current"], "status socket"
     assert within(current["current"], "/run/ztatement-card-current"), "status socket"
     assert pins["profile"] == "account-only", "verifier profile"
+    assert pins["audience"] == CARD_AUDIENCE, "verifier audience"
     assert {k: signer.get(k) for k in pins} == pins, "signer and verifier pins"
     relay = auth["relay"]
     assert all(relay[k] == current[k] for k in ("host", "port", "peer")), "relay"
