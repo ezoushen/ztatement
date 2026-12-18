@@ -11,6 +11,7 @@ from pathlib import Path
 
 TABLE = "inet receiver_guard"
 TAG = "ztatement_space_v1"
+CARD_PORT = 8447
 
 
 def command(*args, data=None):
@@ -21,7 +22,9 @@ def digest(data):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def rules(receiver, project, source, interface="tailscale0", *, shared=False):
+def rules(
+    receiver, project, source, interface="tailscale0", *, shared=False, card=False
+):
     hosts = (receiver, project, source)
     assert len(set(hosts)) == 3
     assert all(IPv4Address(ip) in ip_network("100.64.0.0/10") for ip in hosts)
@@ -31,6 +34,9 @@ def rules(receiver, project, source, interface="tailscale0", *, shared=False):
         if shared
         else ((project, 8443), (source, 8443), (source, 8445))
     )
+    if card:
+        # The card authorizer: zloop on the project host, Rakazo's MCP client on the source host.
+        routes += ((project, CARD_PORT), (source, CARD_PORT))
     return "".join(
         f'add rule {TABLE} incoming iifname "{interface}" ip saddr {peer} ip daddr {receiver} tcp dport {port} ct state new accept comment "{TAG}"\n'
         for peer, port in routes
@@ -81,14 +87,17 @@ def open_ports(config):
     assert [ids[x] for x in (receiver, project, source)] == config["ids"]
     shared = config.get("delivery") == "https"
     assert "delivery" not in config or shared
-    data = rules(receiver, project, source, shared=shared)
+    card = config.get("card", False)
+    assert type(card) is bool
+    data = rules(receiver, project, source, shared=shared, card=card)
+    count = data.count("\n")
     command("nft", "--check", "-f", "-", data=data)
     command("nft", "-f", "-", data=data)
     try:
-        assert len(installed()) == (2 if shared else 3)
+        assert len(installed()) == count
         command("tailscale", "set", "--shields-up=false")
         assert command("tailscale", "get", "shields-up") == "false"
-        assert len(installed()) == (2 if shared else 3)
+        assert len(installed()) == count
     except BaseException:
         close()
         raise

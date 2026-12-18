@@ -128,6 +128,7 @@ def release(root, role, revision, data, accept=None, owner=0):
 # Card authorization roles. Each config file is readable by the group its unit runs as.
 CARD_ETC = "/etc/ztatement-card"
 LEDGER = "/var/lib/ztatement-card-signer/ledger.db"
+CREDENTIALS = "/run/credentials/ztatement-card-authorizer.service"
 CARD = {
     "card-source": {
         "python": "3.12",
@@ -172,6 +173,10 @@ def card_configs(role, configs):
         for n in ("authorizer.json", "signer.json", "current.json", "verifier.json")
     )
     assert auth["signer"] == "/run/ztatement-card-signer/sign.sock", "signer socket"
+    tls = (auth["cert"], auth["key"])
+    assert tls == (CREDENTIALS + "/tls.crt", CREDENTIALS + "/tls.key"), (
+        "TLS credentials"
+    )
     assert auth["verifier"] == CARD_ETC + "/verifier.json", "verifier pins path"
     assert within(auth["state"], "/var/lib/ztatement-card-authorizer"), "state"
     assert signer["ledger"] == LEDGER, "ledger"
@@ -188,13 +193,14 @@ def owner_ids(user, group):
 
 
 def install_card(
-    role, final, configs, base=Path("/"), run=subprocess.run, ids=owner_ids
+    role, final, configs, base=Path("/"), run=subprocess.run, ids=owner_ids, tls=None
 ):
     """Create the users, verify the units, then place the configs, the empty ledger and the units.
 
     Enables and starts nothing, and generates no key, token or pin. A config or unit that
     already exists with other content is refused: replacing one is a deliberate step. The
     units are verified in the release, whose copies are byte-identical to the placed ones.
+    tls: for the authorizer, the receiver's certificate and key, linked for LoadCredential.
     """
     spec = CARD[role]
     card_configs(role, configs)
@@ -209,6 +215,16 @@ def install_card(
     placed |= {system / u.name: u.read_bytes() for u in units}
     for path, data in placed.items():
         assert not path.exists() or path.read_bytes() == data, f"{path} differs"
+    links = {}
+    if role == "card-authorizer":
+        assert tls and len(tls) == 2, "TLS pair"
+        assert all(Path(t).is_absolute() and host(t).is_file() for t in tls), "TLS pair"
+        links = {etc / "tls.crt": tls[0], etc / "tls.key": tls[1]}
+    else:
+        assert tls is None
+    for path, target in links.items():
+        same = path.is_symlink() and os.readlink(path) == target
+        assert same or not (path.exists() or path.is_symlink()), f"{path} differs"
     test = "import sys;sys.path[:0]=['.','vendor'];import " + ",".join(spec["imports"])
     imported = run(
         ["runuser", "-u", "nobody", "--", "/usr/bin/python3", "-IB", "-c", test],
@@ -254,6 +270,10 @@ def install_card(
     etc.chmod(0o755)
     for name, data in configs.items():
         put(etc / name, data, "root", spec["configs"][name], 0o640)
+    for path, target in links.items():
+        if not path.is_symlink():
+            path.symlink_to(target)
+        os.lchown(path, *ids("root", "root"))
     if role == "card-authorizer":
         ledger = host(LEDGER)
         ledger.parent.mkdir(exist_ok=True)
@@ -266,7 +286,7 @@ def install_card(
     return [u.name for u in units]
 
 
-def stage_card(role, revision, wanted, data, configs):
+def stage_card(role, revision, wanted, data, configs, tls=None):
     """Install a card release and its host files, inactive: enabling a unit is a later step."""
     assert sys.flags.optimize == 0 and os.geteuid() == 0
     assert role in CARD and re.fullmatch(r"[0-9a-f]{40}", revision)
@@ -274,6 +294,6 @@ def stage_card(role, revision, wanted, data, configs):
     assert sys.version.split(".")[:2] == CARD[role]["python"].split(".")
     card_configs(role, configs)
     final, manifest = release(Path("/opt/ztatement/card-v1"), role, revision, data)
-    units = install_card(role, final, configs)
+    units = install_card(role, final, configs, tls=tls)
     print(role, revision, "release verified", manifest, "units valid, not enabled:")
     print(" ".join(units), flush=True)

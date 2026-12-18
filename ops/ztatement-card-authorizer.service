@@ -1,5 +1,6 @@
 # Authorizer host: the card authorizer's HTTPS MCP edge. Reads /etc/ztatement-card/authorizer.json, the verifier
-# pins, its TLS and relay identities and the webhook key, all owned by ztatement-authorizer and 0600.
+# pins, its relay identity and the webhook key. Its TLS pair is the receiver's, which staging links into
+# /etc/ztatement-card; systemd hands a private copy to the service, so the key stays root-only on disk.
 [Unit]
 Description=ztatement card authorizer
 Wants=network-online.target
@@ -14,6 +15,8 @@ StateDirectory=ztatement-card-authorizer
 StateDirectoryMode=0700
 UMask=0077
 WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
+LoadCredential=tls.crt:/etc/ztatement-card/tls.crt
+LoadCredential=tls.key:/etc/ztatement-card/tls.key
 ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
 ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_launch.py authorizer /etc/ztatement-card/authorizer.json
 ProtectSystem=strict
