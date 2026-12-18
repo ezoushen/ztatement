@@ -1,0 +1,26 @@
+# Rakazo host: supervises the card provider. As root it rotates the reader login ztatement_card_reader, runs the
+# provider in Rakazo's image under the approved card grant and hands its socket to group ztatement-card-source.
+# Reads the approval in /var/lib/ztatement-site/card/approved and the bound scope in /etc/ztatement-card/source.json.
+[Unit]
+Description=ztatement card provider (approved card authorization)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+ConditionPathExists=/etc/ztatement-card/source.json
+ConditionPathExists=/var/lib/ztatement-site/card/approved
+
+[Service]
+Type=notify
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
+ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
+ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_supervisor.py start
+ExecStopPost=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_supervisor.py stop
+Restart=always
+RestartSec=15s
+RuntimeMaxSec=23h
+TimeoutStartSec=120s
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=multi-user.target

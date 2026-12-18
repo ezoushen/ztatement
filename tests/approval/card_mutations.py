@@ -21,6 +21,7 @@ RENEW = [sys.executable, "-IB", "tests/ops/renew_restart_test.py"]
 ORIGIN = ["node", "tests/rakazo/card_origin_test.mjs"]
 CONSOLE = [sys.executable, "-IB", "tests/ops/site_console_test.py"]
 DECISION = ["node", "tests/ops/site_decision_test.mjs"]
+SUPERVISOR = [sys.executable, "-IB", "tests/ops/card_supervisor_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -334,6 +335,27 @@ MUTANTS = [
         '? { purpose: "card-authorization", reader: "ztatement_card_reader" }',
         '? { purpose: "card-authorization", reader: "ztatement_reader" }',
         DECISION,
+    ),
+    (
+        "the card supervisor refuses a grant with a direct start",
+        "ops/card_supervisor.py",
+        'assert grant["purpose"] == PURPOSE and "directFrom" not in grant',
+        'assert grant["purpose"] == PURPOSE',
+        SUPERVISOR,
+    ),
+    (
+        "the card supervisor drops only a login that carries its marker",
+        "ops/card_supervisor.py",
+        "        assert comment == marker\n",
+        "        assert True\n",
+        SUPERVISOR,
+    ),
+    (
+        "the card login reaches the provider only on stdin",
+        "ops/card_supervisor.py",
+        '        "--entrypoint=node",\n',
+        '        "--entrypoint=node",\n        "--env=READER_URL=" + connection,\n',
+        SUPERVISOR,
     ),
 ]
 

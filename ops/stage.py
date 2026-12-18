@@ -129,6 +129,7 @@ def release(root, role, revision, data, accept=None, owner=0):
 CARD_ETC = "/etc/ztatement-card"
 LEDGER = "/var/lib/ztatement-card-signer/ledger.db"
 CREDENTIALS = "/run/credentials/ztatement-card-authorizer.service"
+PROVIDER = "/run/ztatement-card/provider.sock"
 CARD = {
     "card-source": {
         "python": "3.12",
@@ -165,8 +166,9 @@ def card_configs(role, configs):
         return Path(path).parent == Path(folder) and ".." not in Path(path).parts
 
     if role == "card-source":
-        index = parsed["source.json"]["reader"]["index"]
-        assert within(index, "/var/lib/ztatement-card-source"), "source index"
+        reader = parsed["source.json"]["reader"]
+        assert reader["provider"] == PROVIDER, "provider socket"
+        assert within(reader["index"], "/var/lib/ztatement-card-source"), "source index"
         return
     auth, signer, current, pins = (
         parsed[n]

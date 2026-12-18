@@ -44,6 +44,10 @@ PROGRAMS = {
         "ztatement.source.source_relay",
     ],
 }
+# The origin unit runs the supervisor, as root, outside the launcher.
+SUPERVISED = {
+    "ztatement-card-origin.service": {"ExecStart": "start", "ExecStopPost": "stop"}
+}
 COMMANDS = {
     "ztatement-card-authorizer.service": [
         "authorizer",
@@ -79,6 +83,22 @@ for name, module in sorted(sys.modules.items()):
         assert Path(module.__file__).resolve().is_relative_to(bundle), name
 print("closed")
 """
+# The origin entry point imports with only its own bundle, and the supervisor reads the bundle's profile.
+ORIGIN = """
+import importlib.util, sys
+from pathlib import Path
+bundle = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("card_supervisor", bundle / "ops/card_supervisor.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+assert module.root == bundle.resolve() and module.SPACE == sys.argv[2]
+print("supervisor bound")
+"""
+ENTRY = """
+import { pathToFileURL } from "node:url";
+const origin = await import(pathToFileURL(process.argv[1]).href);
+console.log(origin.PURPOSE, typeof origin.startCardOrigin);
+"""
 # The base interpreter has no site packages of ours, so the verifier starts only through the launcher.
 VERIFIER = """
 import asyncio, sys
@@ -97,6 +117,14 @@ asyncio.run(main())
 
 def run(*args, check=False, **kwargs):
     return subprocess.run(args, check=check, capture_output=True, text=True, **kwargs)
+
+
+def refused(call, *args, **kwargs):
+    try:
+        call(*args, **kwargs)
+    except (AssertionError, ValueError):
+        return True
+    return False
 
 
 def repository(base):
@@ -119,7 +147,7 @@ def repository(base):
     return repo, revision
 
 
-def check(role, revision, archive, base):
+def check(role, revision, archive, base, profile, name):
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         files = {name: z.read(name) for name in z.namelist()}
     lines = files.pop("MANIFEST").decode().splitlines()
@@ -135,12 +163,21 @@ def check(role, revision, archive, base):
     )
     release = f"/opt/ztatement/card-v1/{revision}/"
     started = [u for u in units if "ExecStart=" in files[u].decode()]
-    assert started == [u for u in units if u in COMMANDS]
+    assert started == [u for u in units if u in COMMANDS | SUPERVISED]
     for unit in units:
         text = files[unit].decode()
         assert "@" not in text.replace("signer@.service", "")
         for line in text.splitlines():
-            if line.startswith("ExecStart="):
+            key, _, value = line.partition("=")
+            if unit in SUPERVISED and key in SUPERVISED[unit]:
+                command = [
+                    "/usr/bin/python3",
+                    "-IB",
+                    release + "ops/card_supervisor.py",
+                ]
+                assert value.split() == [*command, SUPERVISED[unit][key]]
+                assert "ops/card_supervisor.py" in files
+            elif line.startswith("ExecStart="):
                 words = line.removeprefix("ExecStart=").split()
                 assert words[:3] == [
                     "/usr/bin/python3",
@@ -151,10 +188,15 @@ def check(role, revision, archive, base):
                 assert card_launch.PROGRAMS[words[3]] in files
             if line.startswith("WorkingDirectory="):
                 assert line == "WorkingDirectory=" + release.rstrip("/")
-    folder = base / role
-    for name, data in files.items():
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(data)
+    # Only the source runs the card provider, so only it carries a site profile.
+    if role == "card-source":
+        assert json.loads(files["ops/site.json"]) == profile
+    else:
+        assert "ops/site.json" not in files
+    folder = base / name
+    for path, data in files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(data)
     closure = run(
         sys.executable,
         "-IB",
@@ -173,6 +215,23 @@ def check(role, revision, archive, base):
         base, "-IB", str(folder / "ops/card_launch.py"), "relay", "parent", "/-"
     )
     assert "FileNotFoundError" in started.stderr, started.stderr
+    if role == "card-source":
+        entry = run(
+            "node",
+            "--input-type=module",
+            "-e",
+            ENTRY,
+            str(folder / "adapters/rakazo/card_origin.mjs"),
+            cwd=folder.parent,
+        )
+        assert entry.stdout.split() == ["card-authorization", "function"], entry.stderr
+        assert (
+            run("node", "--check", str(folder / "ops/card_origin.mjs")).returncode == 0
+        )
+        origin = run(
+            base, "-IB", "-c", ORIGIN, str(folder), profile["space"], cwd=folder.parent
+        )
+        assert origin.stdout.strip() == "supervisor bound", origin.stderr
     if role == "card-authorizer":
         assert run(base, "-IB", "-c", "import mcp").returncode == 1
         pins = folder.parent / "verifier.json"
@@ -196,17 +255,36 @@ def main():
         here = Path.cwd()
         os.chdir(repo)
         try:
+            default = json.loads((repo / "ops/site.json").read_bytes())
             for role in package.card:
                 archive = package.bundle(role, revision, vendor)
                 assert archive == package.bundle(role, revision, vendor)
-                check(role, revision, archive, base)
+                check(role, revision, archive, base, default, role)
                 print("PASS", role, "bundle")
-            try:
-                package.bundle("card-source", revision, vendor, site="{}")
-            except AssertionError:
-                print("PASS card bundles refuse a site profile")
-            else:
-                raise AssertionError("site profile accepted")
+            bound = default | {"space": "bound-space", "sourceHost": "bound-source"}
+            archive = package.bundle(
+                "card-source", revision, vendor, site=json.dumps(bound)
+            )
+            check("card-source", revision, archive, base, bound, "card-source-bound")
+            print("PASS card-source bundle binds a reviewed site profile")
+            for site in (
+                "{}",
+                json.dumps(default | {"space": ""}),
+                json.dumps(default | {"extra": "x"}),
+            ):
+                assert refused(
+                    package.bundle, "card-source", revision, vendor, site=site
+                )
+            assert refused(
+                package.bundle,
+                "card-authorizer",
+                revision,
+                vendor,
+                site=json.dumps(bound),
+            )
+            print(
+                "PASS card-source refuses an invalid site profile, card-authorizer any"
+            )
         finally:
             os.chdir(here)
     print("PASS card launcher usage")
