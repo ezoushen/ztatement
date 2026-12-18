@@ -172,6 +172,18 @@ MUTANTS = [
         NODE,
     ),
     (
+        "target integers limited to what RFC 8785 carries exactly",
+        SERVICE,
+        "or (type(value) is int and abs(value) <= SAFE_INTEGER)",
+        "or type(value) is int",
+    ),
+    (
+        "POST only at the MCP endpoint",
+        "ztatement/authorizer/server.py",
+        'methods=["POST"]',
+        'methods=["POST", "GET", "DELETE"]',
+    ),
+    (
         "first direct reply from any author decides (Node)",
         "adapters/rakazo/rakazo_provider.mjs",
         "where: { threadId: thread, replyToMessageId: parent, thread: threadWhere(scope) },",

@@ -31,6 +31,7 @@ CARD_MAX = 500
 ID = "[A-Za-z0-9_-]{1,192}"
 FIELD = "[^\x00-\x1f\x7f]{1,256}"
 KEY = "[A-Za-z0-9_-]{1,64}"
+SAFE_INTEGER = 2**53 - 1
 TERMINAL = ("consumed", "rejected", "expired", "revoked", "invalidated")
 
 
@@ -43,9 +44,11 @@ class Denied(Exception):
 
 
 def scalar(value):
-    return (type(value) is str and re.fullmatch(FIELD, value)) or type(value) in (
-        int,
-        bool,
+    """A target value: a field string, a boolean, or an integer RFC 8785 can carry exactly."""
+    return (
+        (type(value) is str and re.fullmatch(FIELD, value))
+        or type(value) is bool
+        or (type(value) is int and abs(value) <= SAFE_INTEGER)
     )
 
 

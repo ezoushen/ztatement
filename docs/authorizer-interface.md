@@ -2,14 +2,20 @@
 
 This is the wire contract between the zloop gate and the card authorizer ([authorizer/](../ztatement/authorizer/)). zloop uses two tools, `open` and `decision`, and nothing else. How the approval itself comes about is in [card-authorization.md](card-authorization.md).
 
-Status: proposal, not deployed. Real hosts, tokens and certificates still need the owner's separate approval.
+Status: proposal, not deployed. Real hosts, tokens and certificates still need the owner's separate approval. Section j maps the gaps listed by the zloop client (PR #38) to the rules below.
 
 ## a. Transport and endpoint
 
-- MCP over streamable HTTP, stateless, JSON responses (no SSE stream): `POST https://<host>:<port>/mcp`.
-- TLS is required. The certificate is checked against the system trust store or the CA file in the client configuration (section c).
-- The `Host` header must equal the configured `host` exactly (for example `authorizer.example:8443`). Any `Origin` header is refused.
-- Any MCP client works. The reference client is the MCP Python SDK: `streamable_http_client(url, http_client=httpx.AsyncClient(verify=…, trust_env=False, headers={"Authorization": …}))` with `ClientSession.initialize()` and then `call_tool`. The server does not keep sessions, so a client may open one session per call.
+- MCP over streamable HTTP, stateless, JSON responses (no SSE stream): `POST https://<host>:<port>/mcp`. POST is the only method; `GET` and `DELETE` return `405`.
+- TLS is required. The certificate is checked against the system trust store or the CA file in the client configuration (section c). No proxy, no redirect.
+- **Host.** The service compares the `Host` header with its configured `host`, byte for byte. The client sends the authority exactly as written in its `url`. So both sides must be configured with the same authority. A URL without a port means a `Host` without a port: for `https://authorizer.example/mcp`, the service's `host` is `authorizer.example`, not `authorizer.example:443`. Writing an explicit port in both avoids the question.
+- Any `Origin` header is refused.
+- **Protocol version.** The client sends `protocolVersion: "2025-06-18"` in `initialize`, and the header `MCP-Protocol-Version: 2025-06-18` on every later request. The service (MCP SDK 1.30.0) accepts 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25, and keeps accepting 2025-06-18 until this document says otherwise. An unknown version in `initialize` is answered with the service's own latest version. So the client checks that the result's `protocolVersion` is `2025-06-18`, and treats anything else as unavailable. An unsupported `MCP-Protocol-Version` header gets `400`.
+- **Headers.** `Content-Type: application/json`. `Accept` must include `application/json`; `application/json, text/event-stream` is also accepted. Then `Authorization` (section b) and `Host`.
+- **Sessions.** The service keeps no state between requests and never sends `Mcp-Session-Id`. The client must not require one. If one ever arrives, echoing it is harmless.
+- **Sequence.** One stateless session per call: `initialize`, then `notifications/initialized` (answered `202` with an empty body), then `tools/call`. Each is its own POST.
+- A request body may be at most 16 384 bytes (`413` above).
+- Any MCP client works. The reference client is the MCP Python SDK: `streamable_http_client(url, http_client=httpx.AsyncClient(verify=…, trust_env=False, headers={"Authorization": …}))` with `ClientSession.initialize()` and then `call_tool`.
 - Tools for the zloop role: `open`, `decision`. `tools/list` lists only these two.
 
 ## b. Credential
@@ -21,7 +27,7 @@ Status: proposal, not deployed. Real hosts, tokens and certificates still need t
 
 ## c. Client configuration (outside the repository)
 
-zloop reads `$XDG_CONFIG_HOME/zloop/authorizer.json` (default `~/.config/zloop/authorizer.json`), mode 0600:
+zloop reads `$XDG_CONFIG_HOME/zloop/authorizer.json`, mode 0600. As the XDG Base Directory specification requires, an unset, empty or relative `XDG_CONFIG_HOME` is ignored, and the default `~/.config` applies.
 
 ```json
 {
@@ -34,10 +40,10 @@ zloop reads `$XDG_CONFIG_HOME/zloop/authorizer.json` (default `~/.config/zloop/a
 | Key | Content |
 |---|---|
 | `url` | The endpoint from section a. It must start with `https://`. |
-| `token_file` | Absolute path to a 0600 file holding the 64-hex token and an optional trailing newline. |
-| `ca` | Optional absolute path to a PEM CA file for a private certificate. Leave it out to use the system store. |
+| `token_file` | Absolute path to a regular 0600 file holding the 64-hex token and an optional trailing newline. |
+| `ca` | Optional absolute path to a PEM CA file for a private certificate. Leave it out to use the system store. The CA file is not secret, but it is a trust anchor: a regular file (not a link), owned by the user or root, and not writable by group or others (`mode & 0o022 == 0`). |
 
-No credential, host or path goes into either repository.
+Any broken rule counts as unavailable, and nothing is sent. No credential, host or path goes into either repository.
 
 ## d. Fields
 
@@ -45,20 +51,26 @@ No credential, host or path goes into either repository.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `zloop_run` | string | The run id: the card's parent directory name, or `state["run_id"]`. |
+| `zloop_run` | string | A managed run sends `state["run_id"]`; an unmanaged card sends its parent directory's name. The service only compares it exactly, so a gate must send the same value to `open` and `decision`. |
 | `action` | string | `confirm`, `phase-advance` or `take-over`. |
 | `card` | string | The absolute card path, as zloop resolves it (`str(card.resolve())`). It is a path, not a hash. |
-| `revision` | string | Opaque. `rev-NNNN` for a managed card, or the 64-hex view digest for an unmanaged one. It is not the card file's SHA-256. The service only compares it exactly. |
+| `revision` | string | `rev-NNNN` for a managed card. For an unmanaged card, zloop's view digest: the SHA-256, as 64 lowercase hex, of the card file's bytes exactly as zloop read them. The service only compares it exactly. |
 | `target` | null, string or object | `null`; a phase name; or a flat object such as `{"dispatch_effort": "high", "review_effort": "low"}`. |
 
 Rules:
 
 - Every string field is 1–256 characters with no control characters.
-- An object `target` has 1–8 keys matching `[A-Za-z0-9_-]{1,64}`. Each value is a string (same rule), an integer or a boolean.
+- An object `target` has 1–8 keys matching `[A-Za-z0-9_-]{1,64}`. Each value is one of:
+  - a string, under the same rule
+  - a boolean
+  - an integer from −(2^53 − 1) to 2^53 − 1. That is the range RFC 8785 carries exactly; anything outside it is `invalid_arguments`.
 - Objects are compared as RFC 8785 canonical JSON, so key order does not matter.
 - `ttl` (in `open` only) is an integer number of seconds from 1 to 3600. The service sets `expires_at = issued_at + ttl`. zloop sends 3600.
-- Times are integer Unix seconds (UTC).
-- The whole card the owner sees must fit in 500 UTF-16 units. Rakazo cuts longer bot posts, so `open` refuses them with `card_too_long`.
+- Times are integer Unix seconds (UTC), on the service's clock (section i).
+- **Card length.** The card the owner sees must fit in 500 UTF-16 code units; Rakazo cuts longer bot posts. The length is exactly `136 + u(action) + u(shown target) + u(zloop_run) + u(card) + u(revision)`.
+  - `u` counts UTF-16 code units. The shown target is `-` for `null`, the string itself, or the object's RFC 8785 JSON text.
+  - The 136 covers the fixed text, the 32-hex id and the 20-character expiry, for any expiry before the year 10000.
+  - A client may check this in advance. The service's `card_too_long` decides. The 136 changes only with a new version of this document.
 
 The card the owner sees in Rakazo:
 
@@ -73,11 +85,11 @@ zloop run: run-20261218-01
 只認對本卡片的第一則直接回覆：「核准」授權這一個動作，其他內容即拒絕。
 ```
 
-A `null` target is shown as `-`. The request id is on the first line because a Rakazo UI reply quotes only the card's first line to the bot's next run.
+The request id is on the first line because a Rakazo UI reply quotes only the card's first line to the bot's next run.
 
 ## e. Tools and results
 
-Each tool result is one text content holding JSON.
+A successful tool result is one text content holding JSON. A failed one has `isError: true` and one text content whose text is exactly one code from section g. There are no other words, spaces or punctuation. Any other error text is a server fault: treat it as unavailable.
 
 ### `open`
 
@@ -101,7 +113,13 @@ Result:
 | `id` | 32 lowercase hex characters. zloop stores it with the fields. |
 | `issued_at`, `expires_at` | Unix seconds. |
 | `reused` | `true` when a pending request with the same fields was returned (section h). |
-| `notified` | `true` when Rakazo accepted the webhook that starts the card routine. If it is `false`, the request still exists; calling `open` again with the same fields retries the webhook. |
+| `notified` | Whether Rakazo accepted the webhook that starts the card routine. |
+
+**After `notified: false`:**
+
+- The request is valid, but no card has been posted, so the owner cannot answer yet. `decision` returns `pending` meanwhile.
+- On its next gate run the client calls `open` again with the same fields. That retries the webhook and returns the same id while the request is unexpired.
+- If `open` returns a different id, the old request has expired, and the new one replaces it.
 
 ### `decision`
 
@@ -121,7 +139,7 @@ Any other result has only `request` and `decision`, for example `{"request": "5f
 |---|---|---|---|
 | `pending` | no | No accepted answer yet. | keep waiting |
 | `approved` | yes | The owner's first direct reply was `核准`. The source and signer still report it active. Returned once. | proceed |
-| `consumed` | yes | `approved` was already returned. | treat as replay: do not proceed |
+| `consumed` | yes | `approved` was already returned. | treat as replay: do not proceed (see section f for a lost answer) |
 | `rejected` | yes | The owner's first direct reply was something else. | stop |
 | `expired` | yes | The deadline passed before an approval was taken. | stop; open a new request if needed |
 | `revoked` | yes | The owner revoked the statement after it approved. | stop |
@@ -130,32 +148,33 @@ Any other result has only `request` and `decision`, for example `{"request": "5f
 
 `statement` is the statement id (64 hex). `origin` is always `account-only`. `human_presence_proved` is always `false`: an account-only reply proves the owner's Rakazo account wrote it in the UI, not that a person was present.
 
-The current zloop client (PR #37) treats every value except `approved`, `pending` and `rejected` as unavailable and keeps waiting. It needs to map the other final states as shown above.
-
 ## f. Consumption
 
 - At `decision`, an approved request is re-checked: the source must still report the card and reply unchanged, and the signer must report the statement active and not revoked. Only then does `decision` mark the request consumed and return `approved`. The mark is one conditional SQLite update, so only one caller can get `approved`.
 - Every later call returns `consumed`, also after a restart.
-- A call that fails (section g) consumes nothing.
+- A call the service fails (section g) consumes nothing.
+- **A lost answer stays lost.** If the service consumed the approval but the answer never reached the client (a client timeout or a dropped connection), the retry gets `consumed`. The client refuses it as a replay, and the owner approves a new request. The service does not deliver an approval twice. This is deliberate for now; section j lists it as a decision.
 - zloop's local replay checks stay as they are.
 
-## g. Errors and timeouts
+## g. Errors, client actions and timeouts
 
-| Where | Signal | Meaning |
+| Signal | Meaning | Client action |
 |---|---|---|
-| HTTP | `401` | Missing or wrong bearer token, wrong `Host`, an `Origin` header, or a peer IP that does not match the pin. |
-| Tool result | `isError: true`, text `invalid_arguments` | Missing, extra or badly typed argument, or a tool outside the role. |
-| Tool result | text `unknown_request` | The id is malformed or unknown. |
-| Tool result | text `card_too_long` | `open` only: the card would exceed 500 UTF-16 units. |
-| Tool result | text `unavailable` | The re-check at `decision` could not finish (source relay, signer or a timeout), or the server failed. Retry. It never approves. |
-| Tool result | text `denied` | Another refusal, such as two calls racing for the same request. Retry `decision`. |
+| HTTP `401` | Missing or wrong bearer token, wrong `Host`, an `Origin` header, or a peer IP that does not match the pin. | Block without changing the request record. Retry only after the configuration is fixed. |
+| Tool error `invalid_arguments` | Missing, extra or badly typed argument, a field outside section d, or a tool outside the role. | Block; it is a client fault. Never resend the same arguments. |
+| Tool error `unknown_request` | The id is malformed, or this service has no such request (for example after its state was lost). | Mark the local record void and `open` a new request with the same fields on the next gate run. The old id can never be answered. |
+| Tool error `card_too_long` | `open` only: the card would exceed 500 UTF-16 units (section d). | Block for these fields; the same fields always fail. Shorten a field and open again. |
+| Tool error `unavailable` | The re-check at `decision` could not finish (source relay, signer or a timeout), or the server failed. It never approves. | Wait; retry later with the same id (`decision`) or the same fields (`open`). |
+| Tool error `denied` | Another refusal, such as two calls racing for the same request. | Same as `unavailable`. |
+| HTTP `400`, `404`, `405`, `406`, `413`, `415` | A client or protocol fault: bad JSON, unsupported protocol version, wrong path or method, wrong `Accept` or `Content-Type`, body too large. | Treat as unavailable and report it; retrying unchanged will not help. |
+| HTTP `5xx`, any other status, a JSON-RPC `error` object, a malformed result, a timeout, a connection or TLS failure | The service could not answer. | Treat as unavailable; retry on a later gate run. |
 
 Server budgets:
 
 - the webhook inside `open`: 5 s
 - the re-check inside `decision`: 15 s
 
-Recommended client timeouts: `open` 15 s, `decision` 20 s. Treat a timeout, a connection error, a `5xx` or `unavailable` as unavailable. Then retry `decision` with the same id, or `open` with the same fields; `open` returns the same pending request.
+Recommended client timeouts: `open` 15 s, `decision` 20 s.
 
 ## h. Re-running the gate
 
@@ -163,6 +182,30 @@ Recommended client timeouts: `open` 15 s, `decision` 20 s. Treat a timeout, a co
 - An expired request is never reused; it is marked `expired` and a new one is created.
 - Different fields always make a new request.
 - zloop's own reuse of its pending request by exact fields matches this. Either side may reuse.
+
+## i. Clocks
+
+- `issued_at` and `expires_at` are on the service's clock, and the service alone decides expiry for `decision`. Neither side adds a grace period.
+- The client may also refuse once its own clock passes `expires_at`. That is conservative: skew can only end the wait early, never approve an expired request.
+- All hosts keep NTP time. The approval chain is stricter than zloop's local check: the signer refuses a reply stamped in its future. See [card-authorization.md](card-authorization.md#limits).
+
+## j. Gaps from the zloop client (PR #38)
+
+| # | Gap | Pinned in | Status |
+|---|---|---|---|
+| 1 | An approval lost after the service consumed it | f | Pinned as lost (current behaviour). **Needs a decision** if recovery is wanted. |
+| 2 | Client action for `401`, `invalid_arguments`, `unknown_request`, `card_too_long` | g | Pinned. `unknown_request` now means: void the record and open again. |
+| 3 | Other HTTP statuses and JSON-RPC errors | g | Pinned: unavailable. |
+| 4 | Protocol version, `Accept`, session header | a | Pinned: `2025-06-18`; `Accept` with `application/json`; no session id. |
+| 5 | Whether an error text is exactly the code | e | Pinned: exactly the code. |
+| 6 | `zloop_run`: run id or directory name | d | Pinned to zloop's rule. |
+| 7 | Behaviour after `notified: false` | e | Pinned: open again with the same fields. |
+| 8 | Checking the 500-unit limit in advance | d | Pinned: the 136 + values formula; `card_too_long` decides. |
+| 9 | `Host` for a URL without a port | a | Pinned: the authority as written, on both sides. |
+| 10 | Integer range in `target` | d | Pinned: ±(2^53 − 1); outside is `invalid_arguments`. |
+| 11 | Clock skew | i | Pinned: the service clock decides; NTP on all hosts. |
+| 12 | `ca` file permissions; relative `XDG_CONFIG_HOME` | c | Pinned: not group- or world-writable; relative is ignored. |
+| 13 | Unmanaged revision digest | d | Pinned: SHA-256 of the card's bytes as read. The earlier "not the file's SHA-256" was wrong. |
 
 ## ZoZo role (for reference)
 

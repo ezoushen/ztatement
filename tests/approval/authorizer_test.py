@@ -559,6 +559,16 @@ async def matrix(root):
             ("control character in a field", 600, fresh() | {"card": "/cards/a\nb.md"}),
             ("empty field", 600, fresh() | {"revision": ""}),
             ("missing field", 600, {k: v for k, v in fresh().items() if k != "target"}),
+            (
+                "integer target value above 2^53 - 1",
+                600,
+                fresh() | {"target": {"n": 2**53}},
+            ),
+            (
+                "integer target value below -(2^53 - 1)",
+                600,
+                fresh() | {"target": {"n": -(2**53)}},
+            ),
         ):
             report(
                 f"open refuses {label}",
@@ -567,6 +577,12 @@ async def matrix(root):
             )
         report("decision for an unknown request",
                await code(auth.decision(token_hex(16), **REQUEST)), "unknown_request")  # fmt: skip
+        safe = fresh() | {"target": {"n": 2**53 - 1, "m": -(2**53 - 1), "b": True}}
+        report(
+            "integers within ±(2^53 - 1) and booleans are accepted",
+            await code(auth.open(600, **safe)),
+            "ok",
+        )
 
         print("== B. card and reply binding")
         a = await prepared(auth, world)
@@ -807,6 +823,33 @@ async def matrix(root):
         for label, fields in (("card of 501 units refused at open", sized(501)),
                               ("emoji counts as two units (500 code points, 501 units)", sized(501, "😀"))):  # fmt: skip
             report(label, await code(auth.open(1800, **fresh(fields))), "card_too_long")
+        # The interface's formula: 136 fixed units plus the five values as shown on the card.
+        units = lambda text: len(text.encode("utf-16-le")) // 2
+        shown = lambda t: (
+            "-"
+            if t is None
+            else t
+            if type(t) is str
+            else json.dumps(
+                t, separators=(",", ":"), sort_keys=True, ensure_ascii=False
+            )
+        )
+        formula = []
+        for fields in (REQUEST, REQUEST | {"target": None}, REQUEST | {"target": EFFORTS | {"n": 7, "b": False}},
+                       sized(500), sized(501, "😀"), REQUEST | {"card": "/卡片/😀.md"}):  # fmt: skip
+            text = card_text(
+                fields | {"id": token_hex(16), "expires_at": int(time.time()) + 3600}
+            )
+            values = [fields[k] for k in ("action", "zloop_run", "card", "revision")]
+            formula.append(
+                units(text)
+                == 136 + sum(map(units, values)) + units(shown(fields["target"]))
+            )
+        report(
+            "card length is 136 + the five shown values in UTF-16 units",
+            all(formula),
+            True,
+        )
 
         print("== G2/G3. ref index and account-only ledger")
         unknown = {k: token_hex(32) for k in ("sid", "ref", "challenge")}
@@ -936,6 +979,7 @@ async def production(root):
                         ):  # fmt: skip
                             response = await http.post(url, headers=headers)
                             assert response.status_code == 401
+                        await wire(http, url, tokens["zloop"])
                     async with (
                         client(url, tokens["zloop"], trust) as zloop,
                         client(url, tokens["zozo"], trust) as zozo,
@@ -945,6 +989,66 @@ async def production(root):
         "PASS production chain: webhook over HTTPS, mTLS card lookup, ref-indexed live re-check, "
         "socket-activated account-only signer, verifier subprocess, HTTPS roles and error codes"
     )
+
+
+async def wire(http, url, token):
+    """The plain HTTP sequence the interface pins, for a client without an MCP SDK."""
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/json, text/event-stream",
+    }
+    hello = {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "wire", "version": "0"},
+    }
+    response = await http.post(
+        url,
+        headers=headers,
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello},
+    )
+    assert (
+        response.status_code == 200
+        and response.headers["content-type"] == "application/json"
+    )
+    assert "mcp-session-id" not in response.headers
+    assert response.json()["result"]["protocolVersion"] == "2025-06-18"
+    headers |= {"MCP-Protocol-Version": "2025-06-18"}
+    response = await http.post(
+        url,
+        headers=headers,
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+    )
+    assert response.status_code == 202
+    call = {"name": "decision", "arguments": {"request": "0" * 32, **REQUEST}}
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call}
+    for accept in ("application/json, text/event-stream", "application/json"):
+        response = await http.post(url, headers=headers | {"Accept": accept}, json=call)
+        assert response.status_code == 200 and "mcp-session-id" not in response.headers
+        assert response.json() == {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "content": [{"type": "text", "text": "unknown_request"}],
+                "isError": True,
+            },
+        }
+    assert (
+        await http.post(
+            url, headers=headers | {"Accept": "text/event-stream"}, json=call
+        )
+    ).status_code == 406
+    assert (
+        await http.post(
+            url, headers=headers | {"MCP-Protocol-Version": "1999-01-01"}, json=call
+        )
+    ).status_code == 400
+    response = await http.post(
+        url, headers=headers, json={"jsonrpc": "2.0", "id": 3, "method": "nope"}
+    )
+    assert response.status_code == 200 and "error" in response.json()
+    for method in ("GET", "DELETE"):
+        assert (await http.request(method, url, headers=headers)).status_code == 405
 
 
 async def roles(zloop, zozo, world, hooks, secret):

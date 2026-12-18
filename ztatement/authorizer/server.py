@@ -222,7 +222,8 @@ def build(authorizer, host, auth, peers=None):
             await Response(status_code=401)(scope, receive, send)
 
     return Starlette(
-        routes=[Route("/mcp", Endpoint(), methods=["POST", "GET", "DELETE"])],
+        # Stateless JSON only: a GET would hold an idle event stream open and a DELETE has no session.
+        routes=[Route("/mcp", Endpoint(), methods=["POST"])],
         lifespan=lifespan,
     )
 

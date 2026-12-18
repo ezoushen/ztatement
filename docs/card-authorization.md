@@ -43,7 +43,9 @@ The bot only relays. It sends a request id and a card text. Ids, authors and tim
 - **Card binding:** `replyTo` is the card id the source returned. `parentDigest` equals the digest of the card rebuilt from the service's own text, scope and bot, with the source's card id and time.
 - **Request window:** `issued_at <= card createdAt <= reply issued < expires_at`.
 - **300 s window:** the statement must still be inside its own window when the service records it. The request must not have expired.
-- **Card length:** `open` refuses a card longer than 500 UTF-16 units.
+- **Card length:** `open` refuses a card longer than 500 UTF-16 units. The length is 136 plus the five shown values ([interface](authorizer-interface.md#d-fields)).
+- **Fields:** a `target` integer must lie within ±(2^53 − 1), the range RFC 8785 carries exactly. Outside it, `open` and `decision` answer `invalid_arguments` instead of failing at the digest.
+- **Endpoint:** POST only. `GET` would hold an idle event stream open, so it and `DELETE` return `405`. A zloop error is exactly one code; a bot error is exactly `DENIED`.
 - **Decision:** zloop must send the same five fields, or the answer is `mismatch`. An approved request is re-checked before it is returned:
   - source inactive (card or reply edited or deleted): `invalidated`
   - signer inactive while the source is active (owner revocation): `revoked`
@@ -60,7 +62,7 @@ The bot only relays. It sends a request id and a card text. Ids, authors and tim
 
 | Key | Content |
 |---|---|
-| `host` | Exact Host header |
+| `host` | Exact Host header: the authority exactly as clients write it in their URL, with no port when their URL has none |
 | `bind`, `port` | Listener |
 | `cert`, `key` | TLS certificate and key paths |
 | `auth` | `{"zloop": sha256(token), "zozo": sha256(token)}` |
@@ -152,6 +154,8 @@ The first end-to-end round posts a real card. It needs its own approval.
 
 - The bot must submit within 300 s of the owner's reply. Otherwise the statement is out of its window, and the request can only expire, because a later reply never counts.
 - If the card is never posted, or the owner never answers, `decision` stays `pending` until the deadline.
+- **Clocks.** The Rakazo host, the signer and the authorizer must keep NTP time. A reply's time comes from the Rakazo host, and the signer refuses a reply stamped in its future. If the Rakazo clock runs `d` seconds ahead, a reply cannot be signed for its first `d` seconds, and the 300 s window shrinks by `d`. The workflow host's skew only moves its own local expiry check; the service's clock decides `decision`.
+- **Lost approval.** If zloop loses the answer after `decision` consumed the approval, its retry reads `consumed`, and the owner approves a new request ([interface](authorizer-interface.md#f-consumption)).
 
 ## Residual risk
 
