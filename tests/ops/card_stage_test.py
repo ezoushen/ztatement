@@ -60,7 +60,7 @@ SOURCE = {
     "peer": "4" * 64,
     "reader": {
         "cards": True,
-        "provider": "/run/rakazo-card/provider.sock",
+        "provider": "/run/ztatement-card/provider.sock",
         "key": "/etc/ztatement-card/source.key",
         "source": "2" * 64,
         "index": "/var/lib/ztatement-card-source/refs.db",
@@ -322,7 +322,7 @@ def install(temp, finals):
         configs = encode(CONFIGS["card-source"])
         assert stage.install_card(
             "card-source", source, configs, base, host.run, host.ids
-        ) == ["ztatement-card-source.service"]
+        ) == ["ztatement-card-origin.service", "ztatement-card-source.service"]
         assert host.calls[1] == USERADD + ["ztatement-card-source"]
         assert set(tree(base)) == {
             "etc",
@@ -332,6 +332,7 @@ def install(temp, finals):
             "var/lib",
             "etc/ztatement-card",
             "etc/ztatement-card/source.json",
+            "etc/systemd/system/ztatement-card-origin.service",
             "etc/systemd/system/ztatement-card-source.service",
             "etc/ztatement-space",
             *(n.lstrip("/") for n in TLS),
@@ -342,7 +343,7 @@ def install(temp, finals):
                 "card-source", source, configs, base, host.run, host.ids, tls=TLS
             )
         )
-    print("PASS Rakazo host: one user, one config, one unit, no ledger")
+    print("PASS Rakazo host: one user, one config, two units, no ledger")
 
 
 def configs_refused():
@@ -396,6 +397,9 @@ def configs_refused():
         ),
         "source index outside its directory": changed(
             "card-source", "source.json", ["reader", "index"], "/tmp/r.db"
+        ),
+        "provider socket other than the card origin's": changed(
+            "card-source", "source.json", ["reader", "provider"], "/run/x/p.sock"
         ),
     }
     for label, (role, configs) in cases.items():

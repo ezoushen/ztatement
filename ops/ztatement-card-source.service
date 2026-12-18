@@ -3,7 +3,7 @@
 [Unit]
 Description=ztatement card source relay
 Wants=network-online.target
-After=network-online.target
+After=network-online.target ztatement-card-origin.service
 ConditionPathExists=/etc/ztatement-card/source.json
 
 [Service]

@@ -61,7 +61,14 @@ card = {
         "ztatement/source/committed_source.py",
         "ztatement/source/source_adapter.py",
         "adapters/rakazo/rakazo_provider.mjs",
+        "adapters/rakazo/card_origin.mjs",
+        "adapters/rakazo/group_origin.mjs",
+        "adapters/rakazo/group_port.mjs",
+        "adapters/rakazo/group_source.mjs",
         "ops/card_launch.py",
+        "ops/card_origin.mjs",
+        "ops/card_supervisor.py",
+        "ops/site.json",
         "ops/source312.txt",
     ],
     "card-authorizer": [
@@ -87,7 +94,10 @@ card = {
     ],
 }
 card_units = {
-    "card-source": ["ops/ztatement-card-source.service"],
+    "card-source": [
+        "ops/ztatement-card-origin.service",
+        "ops/ztatement-card-source.service",
+    ],
     "card-authorizer": [
         "ops/ztatement-card-authorizer.service",
         "ops/ztatement-card-signer.socket",
@@ -105,8 +115,23 @@ def tracked(revision, names):
     return files
 
 
-def card_bundle(role, revision, vendor):
+def bind_site(files, site):
+    """Bind the operator-reviewed, public site profile into this release manifest."""
+    import json
+
+    profile = json.loads(site)
+    expected = json.loads(files["ops/site.json"])
+    if profile.keys() != expected.keys() or not all(
+        isinstance(v, str) and v for v in profile.values()
+    ):
+        raise ValueError("invalid site profile")
+    files["ops/site.json"] = json.dumps(profile, sort_keys=True).encode()
+
+
+def card_bundle(role, revision, vendor, site):
     files = tracked(revision, card[role] + card_units[role])
+    if site is not None:
+        bind_site(files, site)
     for name in card_units[role]:
         unit = files.pop(name).decode().replace("@REVISION@", revision)
         files[Path(name).name] = unit.encode()
@@ -115,23 +140,15 @@ def card_bundle(role, revision, vendor):
 
 def bundle(role, revision, vendor, *, site=None):
     if role in card:
-        assert site is None
-        return card_bundle(role, revision, vendor)
+        # Only the source, which runs the card provider, carries a site profile.
+        assert site is None or role == "card-source"
+        return card_bundle(role, revision, vendor, site)
     files = tracked(
         revision,
         common + specific[role] + ["ops/launch.py", "ops/ztatement-space.service"],
     )
     if site is not None:
-        # Bind the operator-reviewed, public site profile into this release manifest.
-        import json
-
-        profile = json.loads(site)
-        expected = json.loads(files["ops/site.json"])
-        if profile.keys() != expected.keys() or not all(
-            isinstance(v, str) and v for v in profile.values()
-        ):
-            raise ValueError("invalid site profile")
-        files["ops/site.json"] = json.dumps(profile, sort_keys=True).encode()
+        bind_site(files, site)
     directive = (
         "OpenFile=/etc/ztatement-space/observer.key:observer.key:read-only"
         if role == "source"

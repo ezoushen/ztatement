@@ -96,18 +96,21 @@ Two hosts. The Rakazo host runs Rakazo's database, the card provider and the car
 
 ### Packaging
 
-`ops/package.py` builds two bundles from a committed revision. Each holds its files, the unit templates with the revision filled in, `REVISION`, `ROLE`, `vendor/` and a `MANIFEST` of SHA-256 sums. Every unit runs `/usr/bin/python3 -IB /opt/ztatement/card-v1/<revision>/ops/card_launch.py <program> <config>`. The launcher puts the release and its `vendor/` first on the path, so nothing outside the release is imported.
+`ops/package.py` builds two bundles from a committed revision. Each holds its files, the unit templates with the revision filled in, `REVISION`, `ROLE`, `vendor/` and a `MANIFEST` of SHA-256 sums. Every unit except the card origin's runs `/usr/bin/python3 -IB /opt/ztatement/card-v1/<revision>/ops/card_launch.py <program> <config>`. The launcher puts the release and its `vendor/` first on the path, so nothing outside the release is imported.
+
+`card-source` also carries the card provider: `ops/card_origin.mjs`, `adapters/rakazo/card_origin.mjs` with its imports, `ops/card_supervisor.py` and `ops/site.json`. Like the Space `source` bundle, it binds the operator-reviewed site profile passed as `site` (same keys, non-empty strings) and otherwise ships the repository's placeholder. `card-authorizer` refuses a `site` profile.
 
 | Bundle | Host | Python, dependencies | Unit | User, group | Command | Config |
 |---|---|---|---|---|---|---|
-| `card-source` | Rakazo host | 3.12, `ops/source312.txt` | `ztatement-card-source.service` | `ztatement-card-source` | `relay source` | `/etc/ztatement-card/source.json` |
+| `card-source` | Rakazo host | 3.12, `ops/source312.txt` | `ztatement-card-origin.service` | root | `card_supervisor.py start` | `/var/lib/ztatement-site/card/approved`, `/etc/ztatement-card/source.json` |
+| | | | `ztatement-card-source.service` | `ztatement-card-source` | `relay source` | `/etc/ztatement-card/source.json` |
 | `card-authorizer` | authorizer host | 3.13, `uv.lock` | `ztatement-card-authorizer.service` | `ztatement-authorizer` | `authorizer` | `/etc/ztatement-card/authorizer.json` |
 | | | | `ztatement-card-signer.socket` + `ztatement-card-signer@.service` | `ztatement-signer`; socket group `ztatement-authorizer` | `signer`, one process per connection | `/etc/ztatement-card/signer.json` |
 | | | | `ztatement-card-current.service` | `ztatement-relay`, group `ztatement-signer` | `relay current` | `/etc/ztatement-card/current.json` |
 
 The units check `MANIFEST` before they start, except the per-connection signer: its release is the one the authorizer already checked. All units have an empty capability set, a read-only system, private `/tmp` and devices, and no core dumps. The signer may open only Unix sockets. The authorizer reaches the verifier through the same launcher.
 
-Not packaged: the card provider's host process (row 1). See [Card provider launcher](#card-provider-launcher).
+The card provider (row 1) runs in a container under `ztatement-card-origin.service`. See [Card provider launcher](#card-provider-launcher).
 
 ### Deployment decisions
 
@@ -135,14 +138,21 @@ The card provider uses its own reader login, `ztatement_card_reader`, because th
 
 The grant comes from the site issuer's card mode; see [Issuing the card grant](#issuing-the-card-grant).
 
+Supervisor, `ops/card_supervisor.py` with `ztatement-card-origin.service`, modelled on `ops/standing_origin.py`. It shares nothing with the Space origin: its own login, container, marker, directories and approval, and no Space file in the bundle.
+- **Approval.** `/var/lib/ztatement-site/card/approved` (root, mode 0600) holds `{"request", "readerKey", "grant"}`, the format `standing_origin.py` reads. The grant must have purpose `card-authorization` and reader `ztatement_card_reader`, the site's Space and audience, and the subject of the source's scope. It must be standing (`expiresAt` is the revocation date) and have no `directFrom`. The supervisor checks the approval again every two seconds and stops if it changes.
+- **Scope.** The bot comes from `reader.scope` in `/etc/ztatement-card/source.json`, so the origin and the source serve the same bot. The supervisor passes it to the container as `binding.json`.
+- **Login.** Each start drops any earlier `ztatement_card_reader` and creates it again with a random password, a 24 h expiry and `SELECT` on the same nine tables as the Space reader. Its comment holds the marker `ztatement-card-<request>`. Cleanup drops a login only when its comment equals the marker in `/run/rakazo-ztatement-card/approval`. The unit restarts every 23 h.
+- **Container.** `ztatement-card-origin` runs Rakazo's image as 59010:59011, read-only, without capabilities, with the release and `/run/rakazo-ztatement-card` (grant and binding, read-only) and `/run/ztatement-card` mounted. It runs `ops/card_origin.mjs`. The login and the delegated key reach it only on stdin.
+- **Socket.** The provider creates `/run/ztatement-card/provider.sock` in a directory that only the container's user owns, as `startProvider` requires. Once it is ready, the supervisor gives the directory (0750) and the socket (0660) to root and group `ztatement-card-source`, which is the owner and the permission that `source_reader.fetch` accepts. The Space feed instead keeps its provider uid, which the Space watcher checks on the connection, and gets only the watcher's group.
+- **Order.** The source unit starts after the origin. It reads the socket for each request, so an origin restart needs no source restart.
+
 Not written yet:
-- a card supervisor and units, like `ops/standing_origin.py` and `ops/standing_units.py`. They would run the container, rotate the reader login and pass the login and the delegated key on stdin.
-- packaging: adding the origin files and the reviewed site profile to the `card-source` bundle.
+- the reviewed digests of Rakazo's API image and database in `ops/card_supervisor.py` (`IMAGE`, `PG`), which hold placeholders as in the Space supervisor.
 
 ### Staging
 
 `stage_card(role, revision, sha256, archive, configs, tls)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
-- `card-source`: `source.json`
+- `card-source`: `source.json`, whose `reader.provider` must be `/run/ztatement-card/provider.sock`
 - `card-authorizer`: `authorizer.json`, `verifier.json` (the pins), `signer.json` and `current.json`
 
 For `card-authorizer`, `tls` names the receiver's certificate and key.
@@ -244,14 +254,15 @@ The source reads Rakazo rows with its own standing grant: purpose `card-authoriz
   - each relay failing
 - It then runs the production chain: webhook over HTTPS, mTLS relay, socket-activated signer, verifier subprocess and HTTPS roles with their error codes.
 - `tests/rakazo/provider_card_test.mjs` drives the Node provider through the Python reader. It covers the lookup by digest and window, the first-reply rule, duplicate cards and the 200-row limit.
-- `tests/ops/card_package_test.py` builds both bundles from a disposable repository. It checks the manifest and the unit commands, imports every program from the bundle alone, and starts the verifier with the base interpreter and only the bundle's `vendor/`.
+- `tests/ops/card_package_test.py` builds both bundles from a disposable repository. It checks the manifest and the unit commands, imports every program from the bundle alone, and starts the verifier with the base interpreter and only the bundle's `vendor/`. It also binds a site profile into `card-source`, refuses an invalid one, and imports the card origin and the supervisor from the extracted bundle with Node and Python.
+- `tests/ops/card_supervisor_test.py` mocks the subprocesses. It checks the grant rules, that cleanup touches only a login and tag with its marker, the socket hand-over, and that a start names nothing of the Space origin and passes the login and key only on stdin.
 - `tests/ops/card_stage_test.py` stages both bundles into a disposable root, using a host that records commands and creates users in memory. It covers:
   - the files placed, with their modes;
   - the users created, once;
   - a kept ledger;
   - refused configs, refused changed files, and a failed import check or verify, after which nothing has been placed.
 - `tests/ops/direct_ingress_test.py` covers the receiver guard's card option. `tests/ops/renew_restart_test.py` covers the authorizer's restart after a renewal.
-- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test, the packaging test or the staging test.
+- `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the matrix, the provider test, the packaging test, the staging test or the supervisor test.
 
 ## Limits
 
