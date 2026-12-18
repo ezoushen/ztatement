@@ -293,8 +293,8 @@ MUTANTS = [
     (
         "a renewal restarts the card authorizer",
         "ops/renew.py",
-        '["systemctl", "try-restart", "ztatement-card-authorizer.service"]',
-        '["systemctl", "is-active", "ztatement-card-authorizer.service"]',
+        '"try-restart",',
+        '"is-active",',
         RENEW,
     ),
 ]

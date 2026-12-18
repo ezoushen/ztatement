@@ -15,6 +15,8 @@ def install(missing):
 
     def run(command, check=False, timeout=None):
         calls.append(command[1:])
+        if missing == "hang" and command[1] == "try-restart":
+            raise subprocess.TimeoutExpired(command, timeout)
         code = 5 if missing and command[1] == "try-restart" else 0
         if check and code:
             raise subprocess.CalledProcessError(code, command)
@@ -35,7 +37,7 @@ def install(missing):
 def main():
     expected = [
         ["restart", "ztatement-space.service"],
-        ["try-restart", "ztatement-card-authorizer.service"],
+        ["try-restart", "--no-block", "ztatement-card-authorizer.service"],
         ["start", "ztatement-ingress.service"],
         ["is-active", "--quiet", "ztatement-ingress.service"],
     ]
@@ -43,6 +45,8 @@ def main():
     print("PASS a renewal restarts the receiver, then the card authorizer if it runs")
     assert install(missing=True) == expected
     print("PASS a missing card authorizer does not stop the renewal")
+    assert install(missing="hang") == expected
+    print("PASS a slow or hanging card authorizer restart does not stop the renewal")
 
 
 if __name__ == "__main__":
