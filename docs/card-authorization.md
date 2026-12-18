@@ -169,7 +169,7 @@ It runs these steps in order and stops at the first failure:
    - the signer socket, the pins path and the TLS runtime-copy paths;
    - the host guard's exceptions, through `card_guard.plan`;
    - the state, ledger and status-socket directories, and the source index;
-   - the same pins in `signer.json` and `verifier.json`;
+   - the same pins in `signer.json` and `verifier.json`, with the card audience (inventory row 10);
    - the same relay host, port and peer for the authorizer and the status relay.
 3. Unpack the release into `/opt/ztatement/card-v1/<revision>`, with the same checks as the other roles.
 4. Refuse if an installed config or unit already has other content. Replacing one is a deliberate step.
@@ -197,7 +197,7 @@ It does not reload systemd and does not enable or start a unit. It creates no ke
 | 7 | Owner revocation key (public) | signer config `owner` | **the owner** | the owner's own Ed25519 key. Its private half never leaves the owner. This is first trust and cannot be generated for the owner. |
 | 8 | Signer ledger | authorizer host | created empty at install; the signer refuses a missing ledger | `/var/lib/ztatement-card-signer/ledger.db`, 0600, without the `single_statement` index |
 | 9 | Signer socket | authorizer host | `ztatement-card-signer.socket` | `/run/ztatement-card-signer/sign.sock`, 0660, owner root, group `ztatement-authorizer` |
-| 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience`, `signer` (6), `source` (2) |
+| 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience` = `urn:t3:project:mcp:00000000-0000-4000-8000-000000000001`, `signer` (6), `source` (2). The audience is fixed: the card source signs with it (`source_reader.AUDIENCE`) and the authorizer's verifier accepts no other. It is not the site profile's audience, which only the card grant carries. Staging refuses any other value. |
 | 11 | Authorizer TLS certificate and key | authorizer host | the receiver's Tailscale certificate (`/etc/ztatement-space/<name>.crt` and `.key`), linked at staging | publicly trusted; copied at each start into the unit's runtime directory, so the key stays root-only on disk. A renewal restarts the authorizer after the receiver. |
 | 12 | `zloop` and `zozo` bearer tokens | authorizer host | generated on the host: 32 random bytes each, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop token is copied to the zloop host's `token_file` (0600). The owner enters the zozo token in Rakazo (owner step 2). |
 | 13 | Authorizer state | authorizer host | created by the service | SQLite in `/var/lib/ztatement-card-authorizer`, 0700 |

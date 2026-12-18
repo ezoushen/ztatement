@@ -420,6 +420,16 @@ def configs_refused():
     }
     for label, (role, configs) in cases.items():
         assert refused(stage.card_configs, role, encode(configs)), label
+    # Signer and verifier agree, on the site profile's audience instead of the card source's.
+    profile = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000002"
+    _, other = changed("card-authorizer", "verifier.json", ["audience"], profile)
+    other["signer.json"]["audience"] = profile
+    assert refused(
+        stage.card_configs,
+        "card-authorizer",
+        encode(other),
+        message="verifier audience",
+    )
     missing = dict(CONFIGS["card-authorizer"])
     missing.pop("verifier.json")
     assert refused(
@@ -437,12 +447,36 @@ def configs_refused():
     )
     for role, configs in CONFIGS.items():
         stage.card_configs(role, encode(configs))
-    print(f"PASS configs: {len(cases) + 3} refusals, both roles accepted as written")
+    print(f"PASS configs: {len(cases) + 4} refusals, both roles accepted as written")
+
+
+def audience_matches_the_card_chain():
+    """Staging's audience is the one the card source signs and the authorizer's verifier accepts."""
+    sys.path.insert(0, str(root))
+    from ztatement.mcp.project_verify import project_pins
+    from ztatement.source.source_reader import AUDIENCE
+
+    assert stage.CARD_AUDIENCE == AUDIENCE == PINS["audience"]
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "verifier.json"
+        path.write_text(json.dumps(PINS))
+        assert project_pins(path) == PINS
+        path.write_text(json.dumps(PINS | {"audience": AUDIENCE[:-1] + "2"}))
+        try:
+            project_pins(path)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("verifier accepted another audience")
+    print(
+        "PASS staging's audience is the card source's and the only one its verifier accepts"
+    )
 
 
 def main():
     os.umask(0o022)
     configs_refused()
+    audience_matches_the_card_chain()
     with TemporaryDirectory() as temp:
         base = Path(temp)
         vendor = (
