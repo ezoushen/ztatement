@@ -139,7 +139,7 @@ Any other result has only `request` and `decision`, for example `{"request": "5f
 |---|---|---|---|
 | `pending` | no | No accepted answer yet. | keep waiting |
 | `approved` | yes | The owner's first direct reply was `核准`. The source and signer still report it active. Returned once. | proceed |
-| `consumed` | yes | `approved` was already returned. | treat as replay: do not proceed (see section f for a lost answer) |
+| `consumed` | yes | `approved` was already returned. | do not proceed; if the gate still has not advanced, `open` a new request with the same fields for a new approval (section f) |
 | `rejected` | yes | The owner's first direct reply was something else. | stop |
 | `expired` | yes | The deadline passed before an approval was taken. | stop; open a new request if needed |
 | `revoked` | yes | The owner revoked the statement after it approved. | stop |
@@ -153,7 +153,7 @@ Any other result has only `request` and `decision`, for example `{"request": "5f
 - At `decision`, an approved request is re-checked: the source must still report the card and reply unchanged, and the signer must report the statement active and not revoked. Only then does `decision` mark the request consumed and return `approved`. The mark is one conditional SQLite update, so only one caller can get `approved`.
 - Every later call returns `consumed`, also after a restart.
 - A call the service fails (section g) consumes nothing.
-- **A lost answer stays lost.** If the service consumed the approval but the answer never reached the client (a client timeout or a dropped connection), the retry gets `consumed`. The client refuses it as a replay, and the owner approves a new request. The service does not deliver an approval twice. This is deliberate for now; section j lists it as a decision.
+- **A lost answer stays lost (decided).** Suppose the service consumed the approval, but the answer never reached the client (a client timeout or a dropped connection). The retry then gets `consumed`. The client never treats `consumed` as an approval and never replays the old one. If its gate has not advanced, it calls `open` again with the same fields. The consumed request is not reused, so this makes a new request, and the owner approves once more. The service never delivers an approval twice.
 - zloop's local replay checks stay as they are.
 
 ## g. Errors, client actions and timeouts
@@ -193,7 +193,7 @@ Recommended client timeouts: `open` 15 s, `decision` 20 s.
 
 | # | Gap | Pinned in | Status |
 |---|---|---|---|
-| 1 | An approval lost after the service consumed it | f | Pinned as lost (current behaviour). **Needs a decision** if recovery is wanted. |
+| 1 | An approval lost after the service consumed it | f | Decided: not recoverable. On `consumed` the client opens a new request and the owner approves again; no replay. |
 | 2 | Client action for `401`, `invalid_arguments`, `unknown_request`, `card_too_long` | g | Pinned. `unknown_request` now means: void the record and open again. |
 | 3 | Other HTTP statuses and JSON-RPC errors | g | Pinned: unavailable. |
 | 4 | Protocol version, `Accept`, session header | a | Pinned: `2025-06-18`; `Accept` with `application/json`; no session id. |
