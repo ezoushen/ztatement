@@ -33,10 +33,25 @@ MEMBER = hashlib.sha256(
 ).hexdigest()
 PREVIEW = "093ab24e63c285d963f0a7ce486aa8b07bee1d2683bc596f6f6bf93b9826d6e7"
 RECORD = "d926c0403a7661537480aa460ddb99a399eac0ab03f1725dc23edc91b6b71e6b"
+# The operator supplies the job program text. Each mode accepts only its own digest.
+PROGRAM = "7423754db2ec41b662f8a810fc6624fccdc53236ea4ed94119bd7469edc52390"
+CARD_PROGRAM = "87e96fc2ddfd7956e4dafbc1e35f9ea3488c47a096f666bfe16f9202ca449306"
 
 
 # Explicit operator choice only. Keep the site's numeric deadline format.
 UNTIL_REVOKED = 253402300799
+
+
+def scope(card):
+    # Card mode is explicit. It never widens or replaces the Space grant.
+    return (
+        ("card-authorization", "ztatement_card_reader")
+        if card
+        else (
+            "group-observation",
+            "ztatement_reader",
+        )
+    )
 
 
 class NoMember(Exception):
@@ -137,8 +152,10 @@ def job(directory, release, code, env_file, decision):
     ]
 
 
-def run_job(pg, command, receipt, owner, key=None, *, standing=False):
+def run_job(pg, command, receipt, owner, key=None, *, standing=False, card=False):
     payload = {"receipt": receipt, "ownerHash": owner, "standing": standing}
+    if card:
+        payload["card"] = True
     order = [MEMBER, PREVIEW]
     if key:
         payload["readerKey"] = key
@@ -197,8 +214,10 @@ def run_job(pg, command, receipt, owner, key=None, *, standing=False):
                 )
 
 
-def review(value, receipt, owner, *, standing=False):
-    assert type(standing) is bool
+def review(value, receipt, owner, *, standing=False, card=False):
+    assert type(standing) is bool and type(card) is bool
+    assert standing or not card
+    purpose, reader = scope(card)
     validated(receipt)
     assert digest(value["subject"]) == owner
     assert re.fullmatch("[a-f0-9]{64}", value["envelope"])
@@ -206,8 +225,8 @@ def review(value, receipt, owner, *, standing=False):
         "subject": value["subject"],
         "space": SPACE,
         "client": receipt["client"],
-        "reader": "ztatement_reader",
-        "purpose": "group-observation",
+        "reader": reader,
+        "purpose": purpose,
         "audience": AUDIENCE,
         "validFrom": receipt["completed"],
         "expiresAt": UNTIL_REVOKED if standing else receipt["completed"] + 3600,
@@ -256,7 +275,7 @@ def private(path, uid=0):
     assert path.is_dir() and st.st_uid == uid and st.st_mode & 0o777 == 0o700
 
 
-def site_paths(*, direct=False):
+def site_paths(*, direct=False, card=False):
     assert (
         os.geteuid() == 0 and os.uname().nodename.split(".")[0] == PROFILE["sourceHost"]
     )
@@ -278,16 +297,18 @@ def site_paths(*, direct=False):
         check=True,
         capture_output=True,
     )
-    state = checked(
-        "systemctl", "show", "ztatement-space", "-p", "ActiveState", "--value"
-    )
-    assert state == ("active" if direct else "inactive")
-    for path in (
-        "/etc/ztatement-space/binding.json",
-        "/run/ztatement/space-provider.sock",
-        "/run/rakazo-ztatement/grant.json",
-    ):
-        assert os.path.lexists(path) == direct
+    if not card:
+        # The Space provider's own state. A card grant is independent of it.
+        state = checked(
+            "systemctl", "show", "ztatement-space", "-p", "ActiveState", "--value"
+        )
+        assert state == ("active" if direct else "inactive")
+        for path in (
+            "/etc/ztatement-space/binding.json",
+            "/run/ztatement/space-provider.sock",
+            "/run/rakazo-ztatement/grant.json",
+        ):
+            assert os.path.lexists(path) == direct
     project = ["--filter", "label=com.docker.compose.project=rakazo"]
     (api,) = checked(
         "docker",
@@ -326,10 +347,13 @@ def site_paths(*, direct=False):
     return pg, release, config.parent / ".env"
 
 
-def retain(grant, key, request, *, standing=False):
+def retain(grant, key, request, *, standing=False, card=False):
+    assert standing or not card
     if standing:
         assert grant["expiresAt"] == UNTIL_REVOKED
-        directory = Path("/var/lib/ztatement-site") / "standing"
+        assert (grant["purpose"], grant["reader"]) == scope(card)
+        # A card grant has its own slot, apart from the Space grant's.
+        directory = Path("/var/lib/ztatement-site") / ("card" if card else "standing")
         private(directory)
         # The service account has no access to this bootstrap material.
         with tempfile.NamedTemporaryFile(dir=directory) as stream:
@@ -405,8 +429,11 @@ def operate(body):
     for k in ("ENCRYPTION_KEY", "ENCRYPTION_MASTER_KEYS", "MASTER_KEY_PROVIDER"):
         assert k not in os.environ
     direct = body.get("direct", False)
-    assert type(direct) is bool
-    pg, release, env_file = site_paths(direct=direct)
+    card = body.get("card", False)
+    assert type(direct) is bool and type(card) is bool
+    # A card grant is standing only, with no direct-message supplement.
+    assert not card or (body.get("standing") is True and not direct)
+    pg, release, env_file = site_paths(direct=direct, card=card)
     owner = body["owner"]
     assert re.fullmatch("[a-f0-9]{64}", owner)
     receipt = body["receipt"]
@@ -414,7 +441,10 @@ def operate(body):
     root = Path("/var/lib/ztatement-site")
     standing = body.get("standing", False)
     assert type(standing) is bool
-    assert os.path.lexists(root / "standing" / "approved") == direct
+    if card:
+        assert not os.path.lexists(root / "card" / "approved")
+    else:
+        assert os.path.lexists(root / "standing" / "approved") == direct
     if direct:
         assert standing and not os.path.lexists(root / "standing" / "direct")
         private(root / "standing")
@@ -423,10 +453,7 @@ def operate(body):
         assert tag.read_text() == "ztatement-standing-" + parent
     slot = root / digest(receipt["client"])
     assert not os.path.lexists(slot)
-    assert (
-        digest(body["program"])
-        == "7423754db2ec41b662f8a810fc6624fccdc53236ea4ed94119bd7469edc52390"
-    )
+    assert digest(body["program"]) == (CARD_PROGRAM if card else PROGRAM)
     handoff = Path("/run/ztatement-site")
     assert not handoff.exists() or not any(handoff.iterdir())
     with tempfile.TemporaryDirectory(dir="/run") as tmp:
@@ -440,14 +467,16 @@ def operate(body):
             checked(*cmd, "config", "--quiet")
         command = job(directory, release, code, env_file, None)
         try:
-            value = run_job(pg, command, receipt, owner, standing=standing)
+            value = run_job(pg, command, receipt, owner, standing=standing, card=card)
         except NoMember:
             if body["mode"] == "probe":
                 return {"probe": "rejected"}
             raise
-        preview = review(value, receipt, owner, standing=standing)
+        preview = review(value, receipt, owner, standing=standing, card=card)
         if direct:
             preview = direct_review(preview, parent)
+        if card:
+            preview = {**preview, "card": True}
         if body["mode"] == "review":
             return preview
         # This branch is only for a separate authenticated site operator.
@@ -461,7 +490,9 @@ def operate(body):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert not handoff.exists() or not any(handoff.iterdir())
-            assert not os.path.lexists(root / "standing" / "approved")
+            assert not os.path.lexists(
+                root / ("card" if card else "standing") / "approved"
+            )
             slot.mkdir(mode=0o700)
             os.chown(slot, 65534, 65534)
             private(slot, 65534)
@@ -475,6 +506,7 @@ def operate(body):
                     owner,
                     key,
                     standing=standing,
+                    card=card,
                 )
                 assert (slot / ("used-" + digest(receipt["client"]))).is_file()
                 assert re.fullmatch("[A-Za-z0-9_-]{80}", grant["wrappedKey"])
@@ -482,7 +514,7 @@ def operate(body):
                     **{k: v for k, v in value.items() if k != "client"},
                     "wrappedKey": grant["wrappedKey"],
                 }
-                retain(grant, key, preview["request"], standing=standing)
+                retain(grant, key, preview["request"], standing=standing, card=card)
                 return {**preview, "issued": True}
             finally:
                 (slot / "approved.json").unlink(missing_ok=True)

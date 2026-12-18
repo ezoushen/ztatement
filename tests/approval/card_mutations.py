@@ -19,6 +19,8 @@ STAGE = [sys.executable, "-IB", "tests/ops/card_stage_test.py"]
 INGRESS = [sys.executable, "-IB", "tests/ops/direct_ingress_test.py"]
 RENEW = [sys.executable, "-IB", "tests/ops/renew_restart_test.py"]
 ORIGIN = ["node", "tests/rakazo/card_origin_test.mjs"]
+CONSOLE = [sys.executable, "-IB", "tests/ops/site_console_test.py"]
+DECISION = ["node", "tests/ops/site_decision_test.mjs"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -311,6 +313,27 @@ MUTANTS = [
         "        target.bot === scope.bot &&\n",
         "",
         ORIGIN,
+    ),
+    (
+        "a card grant is standing only and never direct",
+        "ops/site_console.py",
+        'assert not card or (body.get("standing") is True and not direct)',
+        "assert True",
+        CONSOLE,
+    ),
+    (
+        "each issuing mode accepts only its own program digest",
+        "ops/site_console.py",
+        'assert digest(body["program"]) == (CARD_PROGRAM if card else PROGRAM)',
+        'assert digest(body["program"]) == PROGRAM',
+        CONSOLE,
+    ),
+    (
+        "the card purpose has its own reader role (Node)",
+        "ops/site_issue.mjs",
+        '? { purpose: "card-authorization", reader: "ztatement_card_reader" }',
+        '? { purpose: "card-authorization", reader: "ztatement_reader" }',
+        DECISION,
     ),
 ]
 

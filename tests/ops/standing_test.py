@@ -45,6 +45,12 @@ for k, v in {
 }.items():
     with test.assertRaises(AssertionError):
         origin.authorize(config, data | {"grant": grant | {k: v}}, 11)
+card = grant | {"reader": "ztatement_card_reader", "purpose": "card-authorization"}
+for change in ({"reader": card["reader"]}, {"purpose": card["purpose"]}, card):
+    with test.assertRaises(
+        AssertionError
+    ):  # a card grant never starts the Space origin
+        origin.authorize(config, data | {"grant": grant | change}, 11)
 for change in ({"request": "a" * 64}, {"readerKey": ""}):
     with test.assertRaises(AssertionError):
         origin.authorize(config, data | change, 11)

@@ -12,11 +12,18 @@ export const lookup = readFileSync(
   new URL("./account_match.sql", import.meta.url),
   "utf8",
 ).replaceAll("@ORIGIN@", origin).replaceAll("@SPACE@", space);
-const purpose = "group-observation";
-const reader = "ztatement_reader";
+// Last second of year 9999: an explicitly revocable standing grant.
+export const UNTIL_REVOKED = 253402300799;
+// Card mode is explicit. A card grant is standing only and has its own reader.
+const scope = (card) =>
+  card
+    ? { purpose: "card-authorization", reader: "ztatement_card_reader" }
+    : { purpose: "group-observation", reader: "ztatement_reader" };
 const now = () => Math.floor(Date.now() / 1000);
 
-export async function identify(tx, receipt) {
+export async function identify(tx, receipt, card = false) {
+  assert.equal(typeof card, "boolean");
+  const { purpose, reader } = scope(card);
   assert.deepEqual(Object.keys(receipt).sort(), [
     "client",
     "completed",
@@ -46,12 +53,15 @@ export async function issue(
   consume,
   siteProvider,
   readerProvider,
+  card = false,
 ) {
-  const id = await identify(tx, receipt);
+  const id = await identify(tx, receipt, card);
+  const { purpose, reader } = id;
   const decision = await consume(Object.freeze(id));
   const { validFrom, expiresAt } = decision;
   assert.deepEqual(decision, { ...id, validFrom, expiresAt });
   assert(Number.isSafeInteger(validFrom) && Number.isSafeInteger(expiresAt));
+  assert(!card || expiresAt === UNTIL_REVOKED);
   assert(
     validFrom >= receipt.completed && validFrom <= now() && now() < expiresAt,
   );
@@ -85,7 +95,7 @@ export async function issue(
       /^[A-Za-z0-9_-]{80}$/.test(scoped.wrappedKey),
   );
   assert(now() < expiresAt);
-  assert.deepEqual(await identify(tx, receipt), id);
+  assert.deepEqual(await identify(tx, receipt, card), id);
   return {
     subject: id.subject,
     space,

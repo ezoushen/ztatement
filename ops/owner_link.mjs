@@ -16,8 +16,11 @@ export async function ceremony(
   authorize,
   standing = false,
   direct = false,
+  card = false,
 ) {
   assert(typeof direct === "boolean" && (!direct || standing));
+  // A card grant is standing only, with no direct-message supplement.
+  assert(typeof card === "boolean" && (!card || (standing && !direct)));
   assert.equal(typeof standing, "boolean");
   assert(!standing || typeof authorize === "function");
   const path = "/start/" + randomBytes(24).toString("base64url");
@@ -65,7 +68,7 @@ export async function ceremony(
         if (req.method === "GET" && req.url === path && !started) {
           return respond(
             200,
-            `<h1>${direct ? "ztatement 新增 Bot 私訊存證" : standing ? "ztatement 常駐讀取與查驗" : "ztatement 首次連線"}</h1>
+            `<h1>${direct ? "ztatement 新增 Bot 私訊存證" : card ? "ztatement 卡片授權讀取" : standing ? "ztatement 常駐讀取與查驗" : "ztatement 首次連線"}</h1>
           ${
             enrollment
               ? `<h2>1. 加入獨立節點</h2>
@@ -143,6 +146,7 @@ export async function ceremony(
           const preview = await onComplete(receipt);
           if (authorize) {
             assert.equal(preview.direct ?? false, direct);
+            assert.equal(preview.card ?? false, card);
             assert(/^[a-f0-9]{64}$/.test(preview.request));
             assert.equal(
               preview.expiresAt,
@@ -174,11 +178,11 @@ export async function ceremony(
             <p>請在本機時間 ${time(receipt.completed + 300)} 前完成核准。${standing ? "常駐讀取會跨主機重啟持續運作，直到撤銷。原有的一小時核准不會轉用。" : `本次讀取至 ${time(preview.expiresAt)}，不自動續期。`}</p>
             ${direct ? `<p>只新增 Space ${profile.space} 中你傳給已核准範圍的 Bot 的新純文字、一般回覆和 API 代發。包括共用 Bot 對話和你的個人 Bot 對話。排除其他作者、背景任務和外部對話。不補簽歷史訊息。</p>
             <p>沿用 來源站台的既有授權金鑰。只新增此範圍的核准，群組設定保持不變。既有 T3 專案與已指派的 Bot 可用訊息 ID、父訊息 ID 和摘要查驗。可在 來源站台 撤銷私訊讀取。</p>` : `<p>來源站台 簽發程式 00000000 僅在站台內重新封裝指定 Space 的當前金鑰。金鑰能解密此版 Space 內容，以下範圍由站台唯讀程式限制。</p>
-            <p>Space ${profile.space} 的所有有效群組，只採計你帳號的純文字和直接回覆，含 API 代發。排除私訊和其他作者。${standing ? "只收新訊息。過往存證可因編輯、刪除或清空而失效。" : `另限單筆核對舊訊息 ${profile.historicalMessageId}，不補簽。`}</p>`}
+            ${card ? `<p>只供 Space ${profile.space} 的卡片授權：核對指定 Bot 在你與它的私訊串中發出的授權卡片，以及你對該卡片的第一則直接回覆。不採計群組訊息、其他作者和其他 Bot，也不含 API 代發。不補簽歷史訊息。</p>` : `<p>Space ${profile.space} 的所有有效群組，只採計你帳號的純文字和直接回覆，含 API 代發。排除私訊和其他作者。${standing ? "只收新訊息。過往存證可因編輯、刪除或清空而失效。" : `另限單筆核對舊訊息 ${profile.historicalMessageId}，不補簽。`}</p>`}`}
             <p>來源站台與接收端 的存證效期為 14 天，僅保存摘要與必要識別資料，僅供 ztatement 專案查驗。無逐筆真人簽章或 T3 執行權。</p>
-            ${standing && !direct ? "<p>允許既有受信任用戶端查驗這個 Space 各有效群組的存證，不新增 Bot 權限。可要求在 來源站台 撤銷常駐讀取，或在站台移除成員資格。</p>" : ""}
+            ${standing && !direct && !card ? "<p>允許既有受信任用戶端查驗這個 Space 各有效群組的存證，不新增 Bot 權限。可要求在 來源站台 撤銷常駐讀取，或在站台移除成員資格。</p>" : ""}
             <p>核准編號 <strong>${preview.request.slice(0, 12)}</strong>。請在 macOS 系統視窗核對相同編號。</p>
-            <form method="post" action="${review}"><button>${direct ? "核准新增 Bot 私訊存證" : standing ? "核准常駐讀取與全群組查驗" : "核准本次一小時讀取"}</button></form>
+            <form method="post" action="${review}"><button>${direct ? "核准新增 Bot 私訊存證" : card ? "核准常駐卡片授權讀取" : standing ? "核准常駐讀取與全群組查驗" : "核准本次一小時讀取"}</button></form>
             <form method="post" action="${review}/cancel"><button>取消申請</button></form>`,
             );
           }
