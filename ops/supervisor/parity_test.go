@@ -39,9 +39,9 @@ func python(t *testing.T) string {
 	return ""
 }
 
-// direct adds a direct-observation record, made with the Go digests. Python's direct_start
-// accepts it only if those digests equal site_console's.
-func (f *fixture) direct(t *testing.T) {
+// direct adds a direct-observation record, made with the Go digests under the console digests r.
+// Python's direct_start accepts it only if those digests equal site_console's.
+func (f *fixture) direct(t *testing.T, r *Review) {
 	t.Helper()
 	data, _, err := f.host(nil).load(spaceOrigin.Approved)
 	if err != nil {
@@ -54,7 +54,7 @@ func (f *fixture) direct(t *testing.T) {
 		}
 	}
 	value["validFrom"] = json.Number("200")
-	digest, err := reviewDigest(&Review{Site: reviewSite, Manifest: reviewMan, Image: apiImage}, value)
+	digest, err := reviewDigest(r, value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,79 +106,89 @@ func TestPythonParity(t *testing.T) {
 			pf := newFixture(t, tc.kind, false)
 			gf := newFixture(t, tc.kind, false)
 			if tc.direct {
-				pf.direct(t)
-				gf.direct(t)
+				r := &Review{Site: reviewSite, Manifest: reviewMan, Image: apiImage}
+				pf.direct(t, r)
+				gf.direct(t, r)
 			}
-			cmd := exec.Command(py, "-IB", "testdata/transcript.py", tc.kind, pf.root, apiImage, pgImage,
-				reviewSite, reviewMan, hex.EncodeToString(secretBytes), hex.EncodeToString(saltBytes), fmt.Sprint(nowUnix))
-			var stderr strings.Builder
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
-			if err != nil {
-				calls := pf.calls()
-				if len(calls) > 2 {
-					calls = calls[len(calls)-2:]
-				}
-				t.Fatalf("python: %v\n%s\nlast docker calls: %+v", err, stderr.String(), calls)
-			}
-			var pyResult struct{ Chown []string }
-			if err := json.Unmarshal(out, &pyResult); err != nil {
-				t.Fatal(err)
-			}
-
-			var log syncBuffer
-			s, err := newSupervisor(gf.host(&log), tc.kind)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.cycle(context.Background()); err == nil || err.Error() != "origin stopped" {
-				t.Fatalf("go cycle: %v", err)
-			}
-
-			pc, gc := normalize(pf.calls(), pf.root), normalize(gf.calls(), gf.root)
-			if len(pc) < 10 || !reflect.DeepEqual(pc, gc) {
-				a, _ := json.MarshalIndent(pc, "", " ")
-				b, _ := json.MarshalIndent(gc, "", " ")
-				t.Fatalf("docker calls differ\npython: %s\ngo: %s", a, b)
-			}
-			// The grant really holds what the approval holds, and only the key order differs.
-			for _, c := range gf.runs(s.spec.Name) {
-				if tc.direct && !strings.Contains(c.Files["grant.json"], `"directFrom": 300`) {
-					t.Fatalf("no direct start in %s", c.Files["grant.json"])
-				}
-			}
-			var gochown, handover []string
-			for _, c := range gf.chownLog() {
-				if strings.Contains(c, " -1 ") {
-					handover = append(handover, c)
-				} else {
-					gochown = append(gochown, c)
-				}
-			}
-			if !reflect.DeepEqual(pyResult.Chown, gochown) {
-				t.Fatalf("chown differs\npython: %q\ngo: %q", pyResult.Chown, gochown)
-			}
+			args := []string{tc.kind, pf.root, apiImage, pgImage, reviewSite, reviewMan,
+				hex.EncodeToString(secretBytes), hex.EncodeToString(saltBytes), fmt.Sprint(nowUnix)}
 			// The Space source unit's ExecStartPre and ExecStopPost chowns, now in the supervisor.
-			var want []string
+			var handover []string
 			if tc.kind == "space" {
-				want = []string{
+				handover = []string{
 					"/run/ztatement -1 61234", "/run/ztatement/space-provider.sock -1 61234",
 					"/run/ztatement -1 59001", "/run/ztatement/space-provider.sock -1 59001",
 				}
 			}
-			if !reflect.DeepEqual(handover, want) {
-				t.Fatalf("hand-over chowns %q", handover)
-			}
-			for _, p := range []string{s.spec.Auth, s.spec.Feed} {
-				if _, err := os.Lstat(gf.path(p)); !os.IsNotExist(err) {
-					t.Fatalf("%s left behind", p)
-				}
-			}
-			if _, err := os.Stat(filepath.Join(gf.state, "role")); !os.IsNotExist(err) {
-				t.Fatal("reader login left behind")
-			}
+			checkParity(t, py, tc.kind, tc.direct, pf, gf, args, handover)
 		})
 	}
+}
+
+// checkParity runs testdata/transcript.py with args on pf and one Go cycle on gf, and compares
+// the docker calls, the grant, the chowns and what is left behind.
+func checkParity(t *testing.T, py, kind string, direct bool, pf, gf *fixture, args, handoverWant []string) *Supervisor {
+	t.Helper()
+	cmd := exec.Command(py, append([]string{"-IB", "testdata/transcript.py"}, args...)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		calls := pf.calls()
+		if len(calls) > 2 {
+			calls = calls[len(calls)-2:]
+		}
+		t.Fatalf("python: %v\n%s\nlast docker calls: %+v", err, stderr.String(), calls)
+	}
+	var pyResult struct{ Chown []string }
+	if err := json.Unmarshal(out, &pyResult); err != nil {
+		t.Fatal(err)
+	}
+
+	var log syncBuffer
+	s, err := newSupervisor(gf.host(&log), kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cycle(context.Background()); err == nil || err.Error() != "origin stopped" {
+		t.Fatalf("go cycle: %v", err)
+	}
+
+	pc, gc := normalize(pf.calls(), pf.root), normalize(gf.calls(), gf.root)
+	if len(pc) < 10 || !reflect.DeepEqual(pc, gc) {
+		a, _ := json.MarshalIndent(pc, "", " ")
+		b, _ := json.MarshalIndent(gc, "", " ")
+		t.Fatalf("docker calls differ\npython: %s\ngo: %s", a, b)
+	}
+	// The grant really holds what the approval holds, and only the key order differs.
+	for _, c := range gf.runs(s.spec.Name) {
+		if direct && !strings.Contains(c.Files["grant.json"], `"directFrom": 300`) {
+			t.Fatalf("no direct start in %s", c.Files["grant.json"])
+		}
+	}
+	var gochown, handover []string
+	for _, c := range gf.chownLog() {
+		if strings.Contains(c, " -1 ") {
+			handover = append(handover, c)
+		} else {
+			gochown = append(gochown, c)
+		}
+	}
+	if !reflect.DeepEqual(pyResult.Chown, gochown) {
+		t.Fatalf("chown differs\npython: %q\ngo: %q", pyResult.Chown, gochown)
+	}
+	if !reflect.DeepEqual(handover, handoverWant) {
+		t.Fatalf("hand-over chowns %q", handover)
+	}
+	for _, p := range []string{s.spec.Auth, s.spec.Feed} {
+		if _, err := os.Lstat(gf.path(p)); !os.IsNotExist(err) {
+			t.Fatalf("%s left behind", p)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(gf.state, "role")); !os.IsNotExist(err) {
+		t.Fatal("reader login left behind")
+	}
+	return s
 }
 
 // TestPythonDigests checks the console digests on values with non-ASCII text and nesting.

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,6 +83,88 @@ func profile(release string, console bool) (*Profile, error) {
 		}
 	}
 	return p, nil
+}
+
+// The constants an inline-profile release's Python supervisor uses, each one line that must
+// occur exactly once.
+var (
+	consoleConsts = map[string]*regexp.Regexp{
+		"SITE":     regexp.MustCompile(`(?m)^SITE = "([a-f0-9]{40})"$`),
+		"MANIFEST": regexp.MustCompile(`(?m)^MANIFEST = "([a-f0-9]{64})"$`),
+		"IMAGE":    regexp.MustCompile(`(?m)^IMAGE = "(sha256:[a-f0-9]{64})"$`),
+		"SPACE":    regexp.MustCompile(`(?m)^SPACE = "([A-Za-z0-9_-]{1,192})"$`),
+		"AUDIENCE": regexp.MustCompile(`(?m)^AUDIENCE = "([A-Za-z0-9][A-Za-z0-9:._~/-]{0,511})"$`),
+		"MEMBER":   regexp.MustCompile(`(?m)^MEMBER = "([a-f0-9]{64})"$`),
+	}
+	originConsts = map[string]*regexp.Regexp{
+		"IDS":  regexp.MustCompile(`(?m)^UID, GID = ([0-9]{1,10}), ([0-9]{1,10})$`),
+		"PG":   regexp.MustCompile(`(?m)^PG = "(sha256:[a-f0-9]{64})"$`),
+		"API":  regexp.MustCompile(`(?m)^    container\("api", "(sha256:[a-f0-9]{64})"\)$`),
+		"HOST": regexp.MustCompile(`(?m)^        or os\.uname\(\)\.nodename\.split\("\."\)\[0\] != "([a-z0-9-]{1,63})"$`),
+	}
+)
+
+// constants reads each named constant from one release file: exactly one match each, or none.
+func constants(path string, want map[string]*regexp.Regexp) (map[string][]string, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("inline profile: %w", err)
+	}
+	out := map[string][]string{}
+	for name, re := range want {
+		m := re.FindAllStringSubmatch(string(src), -1)
+		if len(m) != 1 {
+			return nil, fmt.Errorf("inline profile: %s in %s", name, filepath.Base(path))
+		}
+		out[name] = m[0][1:]
+	}
+	return out, nil
+}
+
+// inlineProfile is profile() for a Space release that carries its site profile in its code: no
+// ops/site.json, account_match.sql already filled in, and every value the supervisor takes from
+// the config equal to the constant that the release's own standing_origin.py would use.
+func inlineProfile(release string, o *Origin) (*Profile, error) {
+	in := o.Inline
+	if _, err := os.Lstat(filepath.Join(release, "ops", "site.json")); !errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("inline profile: the release has a site profile")
+	}
+	sql, err := os.ReadFile(filepath.Join(release, "ops", "account_match.sql"))
+	if err != nil {
+		return nil, fmt.Errorf("account match: %w", err)
+	}
+	console, err := constants(filepath.Join(release, "ops", "site_console.py"), consoleConsts)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := constants(filepath.Join(release, "ops", "standing_origin.py"), originConsts)
+	if err != nil {
+		return nil, err
+	}
+	checks := []struct {
+		name      string
+		got, want string
+	}{
+		{"account match", sha(string(sql)), in.AccountMatch},
+		{"member", console["MEMBER"][0], in.AccountMatch},
+		{"space", console["SPACE"][0], in.Space},
+		{"audience", console["AUDIENCE"][0], in.Audience},
+		{"provider image", console["IMAGE"][0], in.ProviderImage},
+		{"review site", console["SITE"][0], o.Review.Site},
+		{"review manifest", console["MANIFEST"][0], o.Review.Manifest},
+		{"review image", console["IMAGE"][0], o.Review.Image},
+		{"provider uid", origin["IDS"][0], strconv.Itoa(in.ProviderUID)},
+		{"provider gid", origin["IDS"][1], strconv.Itoa(in.ProviderGID)},
+		{"pg", origin["PG"][0], o.PG},
+		{"api", origin["API"][0], o.API},
+		{"source host", origin["HOST"][0], in.SourceHost},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			return nil, fmt.Errorf("inline profile: %s differs from the release", c.name)
+		}
+	}
+	return &Profile{SourceHost: in.SourceHost, Space: in.Space, Audience: in.Audience}, nil
 }
 
 func sha(s string) string {

@@ -35,6 +35,45 @@ type Origin struct {
 	// the Space source runs in (the unit's dynamic group under systemd).
 	Review    *Review `json:"review,omitempty"`
 	SourceGID int     `json:"sourceGid,omitempty"`
+	// Space only, for a release built with its site profile written into its code: see Inline.
+	Inline *Inline `json:"inline,omitempty"`
+}
+
+// Inline describes a Space release that carries its site profile as constants in
+// ops/site_console.py and ops/standing_origin.py instead of ops/site.json. Every value must equal
+// the release's own constant (inlineProfile checks them); without this block the repository's
+// defaults apply.
+type Inline struct {
+	SourceHost    string `json:"sourceHost"`
+	Space         string `json:"space"`
+	Audience      string `json:"audience"`
+	AccountMatch  string `json:"accountMatch"` // SHA-256 of the release's ops/account_match.sql
+	ProviderUID   int    `json:"providerUid"`
+	ProviderGID   int    `json:"providerGid"`
+	ProviderImage string `json:"providerImage"`
+}
+
+var (
+	hostLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	audienceRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._~/-]{0,511}$`)
+)
+
+// providerIDs is the Space provider's uid and gid: the release's, or the repository's.
+func (o *Origin) providerIDs() (int, int) {
+	if o.Inline != nil {
+		return o.Inline.ProviderUID, o.Inline.ProviderGID
+	}
+	return spaceOrigin.UID, spaceOrigin.GID
+}
+
+func (in *Inline) validate() error {
+	id := func(n int) bool { return 0 < n && n < 1<<31-1 }
+	if !hostLabelRE.MatchString(in.SourceHost) || !idRE.MatchString(in.Space) ||
+		!audienceRE.MatchString(in.Audience) || !hex64.MatchString(in.AccountMatch) ||
+		!id(in.ProviderUID) || !id(in.ProviderGID) || !digestRE.MatchString(in.ProviderImage) {
+		return errors.New("config inline")
+	}
+	return nil
 }
 
 type Canary struct {
@@ -107,11 +146,21 @@ func (c *Config) validate() error {
 		if r == nil || !hex40.MatchString(r.Site) || !hex64.MatchString(r.Manifest) || !digestRE.MatchString(r.Image) {
 			return errors.New("config review")
 		}
-		if s.SourceGID <= 0 || s.SourceGID == spaceOrigin.GID || s.SourceGID == spaceOrigin.UID {
+		if s.Inline != nil {
+			if err := s.Inline.validate(); err != nil {
+				return err
+			}
+			// Such a release has no canary to run, and it pins its api image in its code.
+			if c.Follow {
+				return errors.New("config inline follow")
+			}
+		}
+		uid, gid := s.providerIDs()
+		if s.SourceGID <= 0 || s.SourceGID == gid || s.SourceGID == uid {
 			return errors.New("config sourceGid")
 		}
 	}
-	if c.Card != nil && (c.Card.Review != nil || c.Card.SourceGID != 0) {
+	if c.Card != nil && (c.Card.Review != nil || c.Card.SourceGID != 0 || c.Card.Inline != nil) {
 		return errors.New("config card")
 	}
 	// The canary reads under the Space grant, so following needs the Space origin and a pin.

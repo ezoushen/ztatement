@@ -40,6 +40,71 @@ Every other check is kept: approval and grant, direct record, host name and Dock
 
 The trust change is the one the [read path decision](rakazo-read-path.md#can-the-compose-deployment-absorb-the-re-pin) describes: "Rakazo runs the reviewed image" becomes "the provider runs the image Rakazo runs, and that image passes the canary".
 
+## Inline-profile Space releases
+
+Some installed Space releases were built with the site profile written into their code instead of `ops/site.json`. Such a release has:
+
+- no `ops/site.json`;
+- an `ops/account_match.sql` with the origin and Space already filled in;
+- the profile, the console digests and the provider ids as constants in `ops/site_console.py` and `ops/standing_origin.py`;
+- a `standing_origin.py` that checks the api container against its own api digest but runs the provider in the console image (`site_console.IMAGE`).
+
+The supervisor runs such a release as its own `standing_origin.py` would. `space.inline` in the configuration names the values:
+
+```json
+"inline": {
+  "sourceHost": "source-example",
+  "space": "example-space",
+  "audience": "urn:example:audience",
+  "accountMatch": "<SHA-256 of the release's ops/account_match.sql>",
+  "providerUid": 57000,
+  "providerGid": 57001,
+  "providerImage": "sha256:<the release's console image>"
+}
+```
+
+At every start and every stop cleanup, before any Docker call, the supervisor refuses unless all of these hold:
+
+- `ops/site.json` is absent;
+- `ops/account_match.sql` hashes to `accountMatch`;
+- each constant below appears on exactly one line of its file, in the form that file uses, and equals the configured value.
+
+| Release constant | Must equal |
+| --- | --- |
+| `site_console.py` `SPACE`, `AUDIENCE` | `inline.space`, `inline.audience` |
+| `site_console.py` `MEMBER` | `inline.accountMatch` |
+| `site_console.py` `IMAGE` | `inline.providerImage` and `review.image` |
+| `site_console.py` `SITE`, `MANIFEST` | `review.site`, `review.manifest` |
+| `standing_origin.py` `UID, GID` | `inline.providerUid`, `inline.providerGid` |
+| `standing_origin.py` `PG` | `pg` |
+| `standing_origin.py` `container("api", ...)` | `api` |
+| `standing_origin.py` source host check | `inline.sourceHost` |
+
+The provider then runs with those ids and in that image. The ids also take the place of 59000:59001 in the account-file checks and in the socket hand-over.
+
+Limits:
+
+- `inline` is refused with follow mode. Such a release has no canary, and it pins its api image in its own code.
+- `inline` is refused in the card section.
+- A missing or malformed field is refused. A `sourceGid` equal to either provider id is refused.
+- A re-pin changes the release (its constant and MANIFEST) and `api` together, as the in-place re-pin does today.
+- The console image must stay on the host: every `docker run` keeps `--pull=never`.
+
+Without `inline`, nothing changes: the release must carry `ops/site.json` and the template `account_match.sql`, and the repository's provider ids apply.
+
+### Decision (2026-12-20)
+
+The first deployment stopped before the host switch. The installed Space release on the Rakazo host is an inline-profile build of an older revision, and this supervisor refused it. Its provider ids also differ from the repository's.
+
+The owner chose to support the release as installed. The alternatives were:
+
+- **Rebuild the Space release from the merged revision.** This changes `binding.json` (revision and feed uid) and puts the template `account_match.sql` back. Both change the verification path and would need their own review.
+- **Move only the card services.** This leaves a split state.
+
+With `inline`, `binding.json`, `account_match.sql`, the pins and the identities stay as they are, and the verification path keeps its current behavior.
+
+Evidence: a local copy of the installed release, checked file by file against its MANIFEST and never committed, passes the same parity run as the synthetic release (`ZS_INLINE_RELEASE`, [Tests](#tests)), both for a plain start and for one with a direct record.
+
 ## The canary
 
 [`ops/canary.mjs`](../ops/canary.mjs) and [`adapters/rakazo/canary.mjs`](../adapters/rakazo/canary.mjs) run the existing reference match ([`reference_check.mjs`](../adapters/rakazo/reference_check.mjs)) in the candidate image. It reads through the image's own database client, row security and content decryption, under the Space grant and the login just created for the provider.
@@ -62,7 +127,7 @@ The trust change is the one the [read path decision](rakazo-read-path.md#can-the
 | `RuntimeMaxSec=23h` | Each start ends after 23 hours, before the login's 24 hours. |
 | `TimeoutStartSec=120s` | The steps up to `ready` run under a 120-second deadline, and a start that took longer is never reported ready. |
 | `TimeoutStopSec=90s` | `stop_grace_period: 90s` for the stop cleanup. |
-| `standing.conf` `chown --from=59000:59001 :ztatement-space` and back | The supervisor gives the feed directory and socket to the Space source's group after `ready`, under the same ownership condition, and takes them back in the cleanup. |
+| `standing.conf` `chown --from=59000:59001 :ztatement-space` and back | The supervisor gives the feed directory and socket to the Space source's group after `ready`, under the same ownership condition, and takes them back in the cleanup. An [inline-profile release](#inline-profile-space-releases) uses its own provider ids. |
 | `OpenFile=PATH:NAME:read-only` | `launch --open NAME=PATH`: opened as root before the change of user, passed as fds 3.. with `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID`. |
 | `DynamicUser=yes` | A fixed uid and gid (`SPACE_SOURCE_ID`), unused on the host. |
 | `User=`, `Group=` (card source) | Compose `user:`. The launcher refuses to start the service with uid 0, gid 0 or group 0 among its groups. |
@@ -111,7 +176,7 @@ These steps change no host.
 
 The host switch is a separate step:
 
-1. Stage both releases. Install `config.json`, `compose.yaml` and `.env` in `/etc/ztatement-supervisor`, owned by root. Start in pinned mode with the digests the units use now.
+1. Stage both releases. Install `config.json`, `compose.yaml` and `.env` in `/etc/ztatement-supervisor`, owned by root. Start in pinned mode with the digests the units use now. An installed [inline-profile](#inline-profile-space-releases) Space release stays as it is, and `space.inline` names its values.
 2. Choose `SPACE_SOURCE_ID`, free on the host and outside 61184-65519, and set it as `space.sourceGid` too.
 3. Stop and disable `ztatement-space`, `ztatement-origin`, `ztatement-card-source` and `ztatement-card-origin`. Their stop commands remove the logins, containers and run directories. Only then give the stopped Space source's state to the new id: `chown -R ID:ID /var/lib/private/ztatement-space`.
 4. Run `docker compose --project-directory /etc/ztatement-supervisor up -d`.
@@ -129,8 +194,11 @@ The Go binary is a 3.5 MB static executable. It replaces one Python interpreter 
 
 - **The canary pin.** The owner nominates the message for follow mode.
 - **The Space source ids.** `SPACE_SOURCE_ID` is chosen at the switch.
-- **Host-specific releases.** An installation that runs edited releases (for example, constants edited in place to re-pin) moves to bundles built from the merged revision. The configuration takes over those values.
-- **x86-64 filter.** The x86-64 seccomp filter is checked only by the filter interpreter in the tests. Emulated x86-64 refuses to install the filter, and the launcher then refuses to start.
+- **Host-specific releases.** An inline-profile Space release runs as installed, through `space.inline`. Other edited releases (for example, constants edited in place to re-pin) move to bundles built from the merged revision, and the configuration takes over those values.
+- **x86-64 filter.** In the tests, only the filter interpreter checks the x86-64 seccomp filter. Emulated x86-64 refuses to install the filter, and the launcher then refuses to start. On a real x86-64 host kernel, the launcher was checked with the installed Space release's MANIFEST:
+  - user, no-new-privileges and empty capability sets;
+  - `AF_INET` and `AF_UNIX` allowed;
+  - `EAFNOSUPPORT` for `AF_INET6`, netlink and an `AF_INET6` socketpair.
 
   On Linux arm64 the launcher was checked in a container:
   - fds, user, umask, no-new-privileges and empty capability sets;
@@ -142,6 +210,11 @@ The Go binary is a 3.5 MB static executable. It replaces one Python interpreter 
 `tests/check.sh` runs `go vet` and `go test` in `ops/supervisor`, and `node tests/rakazo/canary_test.mjs`.
 
 - **Parity.** [`parity_test.go`](../ops/supervisor/parity_test.go) runs the unmodified Python supervisors ([`testdata/transcript.py`](../ops/supervisor/testdata/transcript.py)) and the Go supervisor, each for one start and one stop, against the same fake host and fake docker (`testdata/fakedocker`). It compares every docker call with its arguments and stdin, the files handed to the provider and their modes, and every chown. It covers the Space origin, the Space origin with a direct record (so Python accepts the Go digests), and the card origin. It also compares the console digests with `site_console`.
+- **Inline-profile releases.** [`inline_test.go`](../ops/supervisor/inline_test.go) covers:
+  - **A synthetic release.** It builds one from the repository's `standing_origin.py`, `site_console.py` and `account_match.sql` with the edits such a build makes: constants, flat imports, its own ids and a separate console image.
+  - **Synthetic parity.** It runs the same parity comparison on that release's own `standing_origin.py`, plain and with a direct record.
+  - **Real-release parity.** With `ZS_INLINE_RELEASE` set to a local copy of a real release, it runs the same comparison on it. Python reads that copy's constants, and the copy stays out of the repository.
+  - **Refusals.** Every malformed or missing field, every value that differs from the release, a present `site.json`, a constant missing or repeated, the repository's own files, follow mode and the card section are refused before any Docker call.
 - **Follow and the canary.** [`follow_test.go`](../ops/supervisor/follow_test.go) covers:
   - the running healthy image is used and nothing is pulled;
   - no, two, unhealthy or untagged api containers refuse;
