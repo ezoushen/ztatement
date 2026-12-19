@@ -15,16 +15,11 @@ import stage
 TABLE = "inet guard_x"
 IDS = {"ztatement-authorizer": 991, "ztatement-relay": 992}
 AUTH = {
-    "bind": "100.64.0.10",
-    "port": 8447,
-    "peers": {"zloop": "100.64.0.11", "zozo": "100.64.0.12"},
     "relay": {"host": "100.64.0.12", "port": 8460},
     "webhook": {"url": "https://rakazo.example.invalid/api/v1/bots/b/webhook"},
 }
 GUARD = {"table": TABLE, "interface": "tailscale0", "webhook": "100.64.0.13"}
 EXPECTED = [
-    'add rule inet guard_x incoming iifname "tailscale0" ip saddr 100.64.0.11 ip daddr 100.64.0.10 tcp dport 8447 ct state new accept comment "ztatement_card_v1"',
-    'add rule inet guard_x incoming iifname "tailscale0" ip saddr 100.64.0.12 ip daddr 100.64.0.10 tcp dport 8447 ct state new accept comment "ztatement_card_v1"',
     'insert rule inet guard_x outgoing oifname "tailscale0" meta skuid 991 ip daddr 100.64.0.12 tcp dport 8460 ct state new accept comment "ztatement_card_v1"',
     'insert rule inet guard_x outgoing oifname "tailscale0" meta skuid 992 ip daddr 100.64.0.12 tcp dport 8460 ct state new accept comment "ztatement_card_v1"',
     'insert rule inet guard_x outgoing oifname "tailscale0" meta skuid 991 ip daddr 100.64.0.13 tcp dport 443 ct state new accept comment "ztatement_card_v1"',
@@ -120,8 +115,9 @@ def plans():
     table, host, data = card_guard.plan(AUTH, GUARD, uid=IDS.__getitem__)
     assert (table, host) == (TABLE, "rakazo.example.invalid")
     assert data.splitlines() == EXPECTED
+    assert " incoming " not in data
     print(
-        "PASS plan: in from the two clients only; out for the authorizer and the relay to the source, and the authorizer to the webhook"
+        "PASS plan: nothing inbound; out for the authorizer and the relay to the source, and the authorizer to the webhook"
     )
     cases = {
         "guard key": (changed(GUARD, ["extra"], 1), AUTH),
@@ -129,25 +125,9 @@ def plans():
         "table name": (changed(GUARD, ["table"], "inet guard;flush"), AUTH),
         "interface": (changed(GUARD, ["interface"], "eth0"), AUTH),
         "webhook outside the tailnet": (changed(GUARD, ["webhook"], "10.0.0.1"), AUTH),
-        "webhook on the receiver": (changed(GUARD, ["webhook"], "100.64.0.10"), AUTH),
-        "no peers": (GUARD, changed(AUTH, ["peers"], KeyError)),
-        "a third peer": (GUARD, changed(AUTH, ["peers", "other"], "100.64.0.14")),
-        "a missing peer": (GUARD, changed(AUTH, ["peers", "zozo"], KeyError)),
-        "a peer outside the tailnet": (
+        "relay outside the tailnet": (
             GUARD,
-            changed(AUTH, ["peers", "zloop"], "192.168.1.2"),
-        ),
-        "a peer that is the receiver": (
-            GUARD,
-            changed(AUTH, ["peers", "zloop"], "100.64.0.10"),
-        ),
-        "two peers on one address": (
-            GUARD,
-            changed(AUTH, ["peers", "zloop"], "100.64.0.12"),
-        ),
-        "relay on the receiver": (
-            GUARD,
-            changed(AUTH, ["relay", "host"], "100.64.0.10"),
+            changed(AUTH, ["relay", "host"], "10.0.0.2"),
         ),
         "relay port as text": (GUARD, changed(AUTH, ["relay", "port"], "8460")),
         "webhook on another port": (
@@ -183,9 +163,9 @@ def runs():
         r for _, r in before["incoming"]
     ]
     card_guard.open_rules(AUTH, GUARD, uid=IDS.__getitem__, resolve=resolve)
-    assert len(nft.tagged()) == 5
+    assert len(nft.tagged()) == 3
     print(
-        "PASS open adds the five tagged rules, outgoing ones ahead of the private-address drop; a second open replaces them"
+        "PASS open adds the three tagged rules ahead of the private-address drop and leaves the incoming chain; a second open replaces them"
     )
     card_guard.close(TABLE)
     assert nft.chains == {k: [tuple(x) for x in v] for k, v in before.items()}
@@ -198,19 +178,15 @@ def runs():
         lambda: card_guard.open_rules(AUTH, GUARD, uid=IDS.__getitem__, resolve=other)
     )
     assert nft.tagged() == []
-    nft.chains["incoming"].append(
-        (
-            400,
-            'iifname "tailscale0" ip saddr 100.64.0.11 ip daddr 100.64.0.10 tcp dport 8447 ct state new accept comment "ztatement_space_v1"',
-        )
-    )
-    assert refused(
-        lambda: card_guard.open_rules(AUTH, GUARD, uid=IDS.__getitem__, resolve=resolve)
-    )
-    assert nft.tagged() == []
-    print(
-        "PASS open refuses a webhook name with another address, or a port another rule already opens; nothing is added"
-    )
+    print("PASS open refuses a webhook name with another address; nothing is added")
+    # An earlier release opened the authorizer's own port; its tagged inbound rules go with the next open.
+    old = 'iifname "tailscale0" ip saddr 100.64.0.11 ip daddr 100.64.0.10 tcp dport 8447 ct state new accept comment "ztatement_card_v1"'
+    nft.chains["incoming"].append((400, old))
+    card_guard.open_rules(AUTH, GUARD, uid=IDS.__getitem__, resolve=resolve)
+    assert old not in [r for _, r in nft.chains["incoming"]] and len(nft.tagged()) == 3
+    card_guard.close(TABLE)
+    assert nft.chains == {k: [tuple(x) for x in v] for k, v in before.items()}
+    print("PASS open removes an earlier release's inbound card rules")
     short = Nft(drop=True)
     card_guard.command = short
     assert refused(
@@ -226,27 +202,37 @@ def unit():
     values = lambda key: [
         line.split("=", 1)[1] for line in lines if line.startswith(key + "=")
     ]
-    assert not values("LoadCredential")
-    assert values("BindsTo") == ["ztatement-ingress.service"]
-    assert "ztatement-ingress.service" in values("After")[0].split()
-    assert values("WantedBy") == ["ztatement-ingress.service"]
-    assert values("RuntimeDirectory") == ["ztatement-card-authorizer"]
-    assert values("RuntimeDirectoryMode") == ["0700"]
+    for absent in ("LoadCredential", "BindsTo", "RuntimeDirectory"):
+        assert not values(absent), absent
+    assert values("Requires") == ["ztatement-card-authorizer.socket"]
+    assert "ztatement-card-authorizer.socket" in values("After")[0].split()
+    assert values("WantedBy") == ["multi-user.target"]
     guard = "/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_guard.py"
-    runtime = stage.RUNTIME
     assert values("ExecStartPre") == [
         "/usr/bin/sha256sum --quiet --check MANIFEST",
         "+" + guard + " open",
-        f"+/usr/bin/install -m 0644 -o root -g root /etc/ztatement-card/tls.crt {runtime}/tls.crt",
-        f"+/usr/bin/install -m 0600 -o ztatement-authorizer -g ztatement-authorizer /etc/ztatement-card/tls.key {runtime}/tls.key",
     ]
     assert values("ExecStopPost") == ["+" + guard + " close"]
-    assert runtime == "/run/" + values("RuntimeDirectory")[0]
     assert values("User") == ["ztatement-authorizer"] and values(
         "CapabilityBoundingSet"
     ) == [""]
+    socket_unit = (root / "ops/ztatement-card-authorizer.socket").read_text()
+    assert [
+        line
+        for line in socket_unit.splitlines()
+        if line.startswith(("ListenStream=", "Socket", "Accept="))
+    ] == [
+        "ListenStream=/run/ztatement-card-mcp/authorizer.sock",
+        "SocketUser=root",
+        "SocketGroup=" + stage.FRONT,
+        "SocketMode=0660",
+        "Accept=no",
+    ]
+    drop_in = (root / "ops/ztatement-card-front.conf").read_text().splitlines()
+    assert drop_in[-1] == "SupplementaryGroups=" + stage.FRONT
     print(
-        "PASS unit: guard opened before the TLS copy and the start, closed after the stop; bound to the receiver ingress; no LoadCredential"
+        "PASS unit: guard opened before the start and closed after the stop; no listener, only the "
+        "socket that root and the receiver's group can open; no TLS copy, no LoadCredential"
     )
     if os.geteuid():
         run = subprocess.run(

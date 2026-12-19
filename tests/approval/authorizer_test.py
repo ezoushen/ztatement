@@ -23,8 +23,10 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex, token_urlsafe
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import httpx
+import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -36,9 +38,11 @@ here = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(here))
 from tests.e2e.central_test import activation
 from tests.support.https import certificate, client, https
+from tests.support.sources import fixture
 from ztatement.approval.ct_signer import AccountOnlySigner, load_service
 from ztatement.authorizer.server import Chain, build
 from ztatement.authorizer.service import Authorizer, Denied, card_text
+from ztatement.runtime.watcher_runtime import receiver_app
 from ztatement.source.source_reader import AUDIENCE, handle
 from ztatement.source.source_relay import serve_current, serve_source
 from ztatement.statements import Signer, check, digest, require, seal
@@ -950,8 +954,92 @@ def rakazo(secret, hooks):
     )
 
 
+FRONT = "receiver.example.invalid"
+
+
+@asynccontextmanager
+async def socket_app(app, path):
+    """Serve the authorizer on a Unix socket, as systemd hands it ztatement-card-authorizer.socket."""
+    sock = socket.socket(socket.AF_UNIX)
+    sock.bind(str(path))
+    path.chmod(0o660)
+    config = uvicorn.Config(
+        app, log_level="error", access_log=False, proxy_headers=False, ws="none"
+    )
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        async with asyncio.timeout(8):
+            while not server.started:
+                if task.done():
+                    await task
+                await asyncio.sleep(0.01)
+        yield
+    finally:
+        server.should_exit = True
+        await task
+        sock.close()
+
+
+@asynccontextmanager
+async def front(root, tokens, backend):
+    """The receiver's MCP front with one role per token: zloop's pair, the card bot's verify tool and
+    pair, and a verify-only client. It reaches the authorizer through `backend`."""
+    store, tls, _, _, _ = fixture(root)
+    web = root / "web"
+    web.mkdir()
+    certificate(web, dns=FRONT)
+    tls |= {"serverCert": str(web / "server.pem"), "serverKey": str(web / "server.key")}
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    endpoint = {
+        "hostname": FRONT,
+        "port": port,
+        "allGroups": True,
+        "auth": {r: sha256(t.encode()).hexdigest() for r, t in tokens.items()},
+        "peers": dict.fromkeys(tokens, "127.0.0.1"),
+        "sourceAccess": {role: ["alpha"] for role in tokens},
+        "toolAccess": {
+            "zloop": ["open", "decision"],
+            "rakazo": ["verify_observation", "card", "submit"],
+            "t3": ["verify_observation"],
+        },
+        "cardBackend": str(backend),
+    }
+    cfg = {"role": "receiver", "store": store, "tls": tls, "mcp": endpoint}
+    for bad in (
+        {"cardBackend": None},
+        {"cardBackend": "relative.sock"},
+        {"cardBackend": 1},
+        {"toolAccess": endpoint["toolAccess"] | {"t3": ["card"]}},
+        {"toolAccess": endpoint["toolAccess"] | {"t3": ["open", "submit"]}},
+        {"toolAccess": endpoint["toolAccess"] | {"t3": ["open", "decision", "card", "submit"]}},
+        {"toolAccess": endpoint["toolAccess"] | {"t3": ["open", "open", "decision"]}},
+    ):  # fmt: skip
+        try:
+            receiver_app(
+                cfg
+                | {"mcp": {k: v for k, v in (endpoint | bad).items() if v is not None}}
+            )
+        except ValueError:
+            continue
+        raise AssertionError(f"front accepted {bad}")
+    verify_only = endpoint | {"toolAccess": {r: ["verify_observation"] for r in tokens}}
+    try:
+        receiver_app(cfg | {"mcp": verify_only})
+        raise AssertionError("front accepted a card backend that no role uses")
+    except ValueError:
+        pass
+    app, _, _ = receiver_app(cfg)
+    trust = ssl.create_default_context(cafile=str(web / "server.pem"))
+    async with https(web, app, sock):
+        yield f"https://{FRONT}:{port}/mcp", trust
+
+
 async def production(root):
-    """Production chain over HTTPS webhook, mTLS, socket activation, verifier subprocess and MCP roles."""
+    """Production chain over HTTPS webhook, mTLS, socket activation, verifier subprocess and MCP roles,
+    with every client going through the receiver's front."""
     keys = {k: Ed25519PrivateKey.generate() for k in ("source", "signer", "owner")}
     pinned = {k: keys[k].public_key() for k in ("source", "signer")}
     service, _, reader = setup(root, keys)
@@ -968,25 +1056,25 @@ async def production(root):
         sides[side] |= {"ca": sides[peer]["cert"], "peer": fingerprint}
     sides["source"] |= {"bind": "127.0.0.1", "port": 0, "reader": reader}
     certificate(root)
-    trust = ssl.create_default_context(cafile=str(root / "server.pem"))
-    tokens = {role: token_hex(32) for role in ("zloop", "zozo")}
-    auth = {role: sha256(value.encode()).hexdigest() for role, value in tokens.items()}
+    tokens = {role: token_hex(32) for role in ("zloop", "rakazo", "t3")}
     secret = root / "webhook.key"
     secret.write_text(token_urlsafe(32) + "\n")
     secret.chmod(0o600)
     hooks = {"calls": [], "ignored": False}
+    backend = root / "authorizer.sock"
+    (root / "front").mkdir()
     async with (
         unix(root / "host.sock", provider(world)),
         await serve_source(sides["source"]) as remote,
+        front(root / "front", tokens, backend) as (url, trust),
     ):
         port = remote.sockets[0].getsockname()[1]
         relay = sides["receiver"] | {"host": "127.0.0.1", "port": port}
         sign = str(root / "sign.sock")
         current = relay | {"current": str(root / "current.sock")}
         async with await serve_current(current), activation(service, sign):
-            with socket.socket() as hook_sock, socket.socket() as sock:
+            with socket.socket() as hook_sock:
                 hook_sock.bind(("127.0.0.1", 0))
-                sock.bind(("127.0.0.1", 0))
                 hook = {
                     "url": f"https://127.0.0.1:{hook_sock.getsockname()[1]}/api/v1/bots/{BOT}/webhook",
                     "secret": str(secret),
@@ -996,12 +1084,31 @@ async def production(root):
                 authorizer = Authorizer(
                     root / "authorizer.db", CARD_SCOPE, pinned, chain
                 )
-                host = "127.0.0.1:" + str(sock.getsockname()[1])
-                url = "https://" + host + "/mcp"
                 async with (
                     https(root, rakazo(secret, hooks), hook_sock),
-                    https(root, build(authorizer, host, auth), sock),
+                    socket_app(build(authorizer), backend),
                 ):
+                    local = httpx.AsyncHTTPTransport(uds=str(backend))
+                    async with httpx.AsyncClient(
+                        transport=local, trust_env=False
+                    ) as raw:
+                        for headers in (
+                            {},
+                            {"Ztatement-Role": "rakazo"},
+                            {"Ztatement-Role": "zloop", "Origin": "https://x.invalid"},
+                        ):  # fmt: skip
+                            response = await raw.post(
+                                "http://authorizer/mcp", headers=headers, json={}
+                            )
+                            assert response.status_code == 401
+                        # The backend serves stateless POST only, whatever the front lets through.
+                        for method in ("GET", "DELETE"):
+                            response = await raw.request(
+                                method,
+                                "http://authorizer/mcp",
+                                headers={"Ztatement-Role": "zloop"},
+                            )
+                            assert response.status_code == 405
                     async with httpx.AsyncClient(verify=trust, trust_env=False) as http:
                         for headers in (
                             {},
@@ -1013,12 +1120,46 @@ async def production(root):
                         await wire(http, url, tokens["zloop"])
                     async with (
                         client(url, tokens["zloop"], trust) as zloop,
-                        client(url, tokens["zozo"], trust) as zozo,
+                        client(url, tokens["rakazo"], trust) as zozo,
+                        client(url, tokens["t3"], trust) as t3,
                     ):
+                        listed = {t.name for t in (await t3.list_tools()).tools}
+                        assert listed == {"verify_observation"}
+                        for name, args in (
+                            ("card", {"request": "0" * 32}),
+                            ("open", REQUEST),
+                        ):
+                            result = await t3.call_tool(name, args)
+                            assert result.isError and result.content[0].text == "DENIED"
+                        # verify_observation stays with the front's own server and its own checks.
+                        result = await zozo.call_tool("verify_observation", {})
+                        assert result.isError
+                        assert result.content[0].text.startswith(
+                            "Input validation error"
+                        )
                         await roles(zloop, zozo, world, hooks, secret)
+                # The authorizer is gone: its tools leave the lists, and calls fail as its own would.
+                async with (
+                    client(url, tokens["zloop"], trust) as zloop,
+                    client(url, tokens["rakazo"], trust) as zozo,
+                ):
+                    assert not (await zloop.list_tools()).tools
+                    listed = {t.name for t in (await zozo.list_tools()).tools}
+                    assert listed == {"verify_observation"}
+                    result = await zloop.call_tool(
+                        "decision", {"request": "0" * 32, **REQUEST}
+                    )
+                    assert result.isError and result.content[0].text == "unavailable"
+                    result = await zozo.call_tool("card", {"request": "0" * 32})
+                    assert result.isError and result.content[0].text == "DENIED"
     print(
         "PASS production chain: webhook over HTTPS, mTLS card lookup, ref-indexed live re-check, "
-        "socket-activated account-only signer, verifier subprocess, HTTPS roles and error codes"
+        "socket-activated account-only signer, verifier subprocess, error codes"
+    )
+    print(
+        "PASS one MCP front: each token lists and calls only its role's tools; the card pairs reach the "
+        "authorizer over its socket, which refuses a missing or unknown role; without the authorizer "
+        "only local tools remain"
     )
 
 
@@ -1087,7 +1228,7 @@ async def roles(zloop, zozo, world, hooks, secret):
         return {t.name for t in (await session.list_tools()).tools}
 
     assert await tools(zloop) == {"open", "decision"}
-    assert await tools(zozo) == {"card", "submit"}
+    assert await tools(zozo) == {"verify_observation", "card", "submit"}
 
     async def call(session, name, ok=True, **args):
         result = await session.call_tool(name, args)
@@ -1209,4 +1350,12 @@ if __name__ == "__main__":
         asyncio.run(matrix(root / "matrix"))
         if not all(results):
             sys.exit(1)
-        asyncio.run(production(root / "production"))
+        dns = socket.getaddrinfo
+
+        def loopback(name, *args, **kwargs):
+            if name in (FRONT, FRONT.encode()):
+                name = "127.0.0.1"
+            return dns(name, *args, **kwargs)
+
+        with patch("socket.getaddrinfo", loopback):
+            asyncio.run(production(root / "production"))

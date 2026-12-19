@@ -200,10 +200,14 @@ def receiver_app(cfg):
                 "singleSourceRoles",
                 "toolAccess",
                 "expiresAt",
+                "cardBackend",
             }
         )
     else:
-        require(not {"toolAccess", "expiresAt", "allowTls12"} & endpoint.keys())
+        require(
+            not {"toolAccess", "expiresAt", "allowTls12", "cardBackend"}
+            & endpoint.keys()
+        )
     if "sources" in store:
         require(type(endpoint["port"]) is int and 0 < endpoint["port"] <= 65535)
         require(
@@ -256,6 +260,7 @@ def receiver_app(cfg):
         hostname=endpoint.get("hostname"),
         tool_access=endpoint.get("toolAccess"),
         expires_at=endpoint.get("expiresAt", {}) if "hostname" in endpoint else None,
+        card_backend=endpoint.get("cardBackend"),
     )
     return app, store, tls
 

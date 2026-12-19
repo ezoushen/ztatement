@@ -157,10 +157,21 @@ def check(role, revision, archive, base, profile, name):
     assert files["REVISION"] == (revision + "\n").encode()
     assert "vendor/cryptography/__init__.py" in files
     assert "vendor/bin/tool" not in files
-    units = [Path(n).name for n in package.card_units[role]]
+    shipped = [Path(n).name for n in package.card_units[role]]
+    units = [u for u in shipped if u.endswith((".service", ".socket"))]
     assert sorted(n for n in files if n.endswith((".service", ".socket"))) == sorted(
         units
     )
+    # The receiver's drop-in, which lets it open the authorizer's socket, ships with the authorizer.
+    drop_ins = sorted(n for n in files if n.endswith(".conf"))
+    assert drop_ins == (
+        ["ztatement-card-front.conf"] if role == "card-authorizer" else []
+    )
+    if drop_ins:
+        assert files[drop_ins[0]].decode().splitlines()[-2:] == [
+            "[Service]",
+            "SupplementaryGroups=ztatement-card-front",
+        ]
     release = f"/opt/ztatement/card-v1/{revision}/"
     started = [u for u in units if "ExecStart=" in files[u].decode()]
     assert started == [u for u in units if u in COMMANDS | SUPERVISED]

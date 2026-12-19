@@ -32,7 +32,25 @@ The bot only relays. It sends a request id and a card text. Ids, authors and tim
 | [rakazo_provider.mjs](../adapters/rakazo/rakazo_provider.mjs) | `resolveCardScope` and `createCardProvider`. A lookup reads at most 200 bot root messages in the window and refuses more. It needs exactly one with a single text block whose digest matches. It then takes the first direct reply by `seq`, from any author, and reads both records with the same history, event-gap and API-grant checks as the message provider. If that first reply is not the account's own, the read fails. For a DM, binding reads the bot's `conversationMode` and picks the shared thread or the owner's member thread. A mode switch keeps both threads, so it needs a new binding and new `conversation` pins. |
 | [ct_signer.py](../ztatement/approval/ct_signer.py) | `account-only` profile. The proof is `{"source"}` with no owner UV. The ledger holds one statement per reply and must not carry the `single_statement` index. The acceptance profile is unchanged. |
 | [t3_verify.py](../ztatement/mcp/t3_verify.py) / [acceptance.py](../ztatement/approval/acceptance.py) | `account-only` profile. It accepts only an `account-only` reply with `replyTo` and `parentDigest`, so API posts are refused. |
-| [authorizer/](../ztatement/authorizer/) | An independent HTTPS MCP service. `zloop` role: `open`, `decision`. `zozo` role: `card`, `submit`. Each bearer token maps to one role. The service keeps its state in SQLite and holds no source, signer or owner key. It holds the bot's webhook key. |
+| [authorizer/](../ztatement/authorizer/) | An independent MCP backend behind the receiver's front. `zloop` role: `open`, `decision`. `zozo` role: `card`, `submit`. It has no network listener and no client token: it serves the Unix socket systemd passes it, and the front names the backend role in the `ztatement-role` header. The service keeps its state in SQLite and holds no source, signer or owner key. It holds the bot's webhook key. |
+| [central.py](../ztatement/mcp/central.py) | The receiver's HTTPS MCP edge, and the one MCP front. Each bearer token resolves to one role in the receiver's role table, and the role's `toolAccess` decides which tools that connection lists and calls. `verify_observation` runs in the receiver. A card pair is forwarded to the authorizer's socket. See [One MCP front](#one-mcp-front). |
+
+## One MCP front
+
+Clients see one MCP endpoint: the receiver's `https://<receiver name>/mcp`. The bearer token decides what a connection gets:
+
+| Role's `toolAccess` | Lists and calls | Where it runs |
+|---|---|---|
+| `[]` | nothing | |
+| `["verify_observation"]` | `verify_observation` | the receiver |
+| `["open", "decision"]` | `open`, `decision` | the authorizer, role `zloop` |
+| `["card", "submit"]` | `card`, `submit` | the authorizer, role `zozo` |
+| `verify_observation` and one pair | both | both |
+
+- **Role table.** The receiver's `mcp.auth`, `mcp.peers`, `mcp.toolAccess` (and `sourceAccess`, `expiresAt`) are the one role table. An unknown or wrong token, a wrong `Host`, an `Origin` header or another peer IP gets `401`, as before. A list may hold one card pair at most, and only whole. `mcp.cardBackend` names the authorizer's socket, `/run/ztatement-card-mcp/authorizer.sock`. It must be set exactly when a role holds a pair.
+- **Dispatch.** For a role with a pair, `tools/list` returns the receiver's own tools, then the authorizer's tools for that pair. A call to `verify_observation` stays in the receiver, with its own checks. Every other call goes to the backend role, which serves only its pair and answers anything else with its own refusal (`invalid_arguments` for zloop, `DENIED` for the card bot). So the zloop contract in [authorizer-interface.md](authorizer-interface.md) holds unchanged behind the front. A role with the zloop pair takes POST only.
+- **Authorizer down.** Its tools leave the list, and calls to them fail as the authorizer's own failures read: `unavailable` for zloop, `DENIED` for the card bot. `verify_observation` keeps working.
+- **Privilege split.** The receiver holds the public TLS key, the role table and the observation store. The authorizer holds the webhook key, the relay identity and the signer socket. Neither process gets the other's. The authorizer's socket is `ztatement-card-authorizer.socket`, mode 0660, group `ztatement-card-front`. The receiver joins that group through the drop-in `ztatement-space.service.d/ztatement-card-front.conf`, which card staging places. A receiver that is taken over can call the two pairs as any role, but it cannot sign, post as the bot or forge the owner's reply: `submit` still needs the source's proof of that reply.
 
 ## Authorizer rules
 
@@ -58,15 +76,10 @@ The bot only relays. It sends a request id and a card text. Ids, authors and tim
 
 ## Configuration
 
-`ztatement/authorizer/server.py config.json` with:
+`ztatement/authorizer/server.py config.json` with exactly these keys. It serves the socket systemd passes as descriptor 3, and has no listener, TLS pair or token of its own:
 
 | Key | Content |
 |---|---|
-| `host` | Exact Host header: the authority exactly as clients write it in their URL, with no port when their URL has none |
-| `bind`, `port` | Listener |
-| `cert`, `key` | TLS certificate and key paths |
-| `auth` | `{"zloop": sha256(token), "zozo": sha256(token)}` |
-| `peers` | `{role: client IP}`. Optional for the service; the host guard requires both roles and admits only these two addresses |
 | `state` | Absolute SQLite path |
 | `verifier` | Path to account-only verifier pins (the `project_verify.py` format). Its `source` and `signer` keys also check the re-check at `decision`. |
 | `bot` | Card bot id |
@@ -92,7 +105,7 @@ Status: not performed. The agent has no read-only path to the real Rakazo instan
 
 ## Deployment inventory (not deployed)
 
-Two hosts. The Rakazo host runs Rakazo's database, the card provider and the card source. The authorizer host runs the authorizer, the signer and the status relay. Rakazo reaches the authorizer through the authorizer host's existing HTTPS entry, with a publicly trusted certificate. Nothing below exists on any host yet. Every key and token is generated on the host that uses it and stays there. None goes into a chat, a repository or a ticket.
+Two hosts. The Rakazo host runs Rakazo's database, the card provider and the card source. The authorizer host runs the receiver, the authorizer, the signer and the status relay. Rakazo and zloop reach the authorizer only through the receiver's existing HTTPS MCP entry, with its publicly trusted certificate. Nothing below exists on any host yet. Every key and token is generated on the host that uses it and stays there. None goes into a chat, a repository or a ticket.
 
 ### Packaging
 
@@ -104,7 +117,7 @@ Two hosts. The Rakazo host runs Rakazo's database, the card provider and the car
 |---|---|---|---|---|---|---|
 | `card-source` | Rakazo host | 3.12, `ops/source312.txt` | `ztatement-card-origin.service` | root | `card_supervisor.py start` | `/var/lib/ztatement-site/card/approved`, `/etc/ztatement-card/source.json` |
 | | | | `ztatement-card-source.service` | `ztatement-card-source` | `relay source` | `/etc/ztatement-card/source.json` |
-| `card-authorizer` | authorizer host | 3.13, `uv.lock` | `ztatement-card-authorizer.service` | `ztatement-authorizer` | `authorizer` | `/etc/ztatement-card/authorizer.json` |
+| `card-authorizer` | authorizer host | 3.13, `uv.lock` | `ztatement-card-authorizer.socket` + `ztatement-card-authorizer.service` | `ztatement-authorizer`; socket group `ztatement-card-front` | `authorizer` | `/etc/ztatement-card/authorizer.json` |
 | | | | `ztatement-card-signer.socket` + `ztatement-card-signer@.service` | `ztatement-signer`; socket group `ztatement-authorizer` | `signer`, one process per connection | `/etc/ztatement-card/signer.json` |
 | | | | `ztatement-card-current.service` | `ztatement-relay`, group `ztatement-signer` | `relay current` | `/etc/ztatement-card/current.json` |
 
@@ -114,16 +127,15 @@ The card provider (row 1) runs in a container under `ztatement-card-origin.servi
 
 ### Deployment decisions
 
-- **Address.** The authorizer listens on port 8447 at the authorizer host's tailnet address. Its `host` is `<authorizer host tailnet name>:8447`. The receiver keeps its own port.
+- **Address.** There is no authorizer port. Clients use the receiver's MCP endpoint, which keeps its port and certificate; the receiver forwards the card pairs over `/run/ztatement-card-mcp/authorizer.sock`.
 - **Rakazo.** `MCP_ALLOW_PRIVATE_ENDPOINT=true` must be set on Rakazo's API and worker, or Rakazo refuses the tailnet URL. The setting lifts the private-address refusal for every MCP server of that Rakazo instance.
-- **Host guard.** The authorizer host keeps a guard table whose incoming and outgoing chains drop by default. `ops/card_guard.py` adds only the exceptions this service needs, and every other tailnet or private address stays blocked:
-  - in: TCP to the authorizer's port, only from the two `peers` addresses (zloop's host and Rakazo's host);
-  - out: TCP to the source relay's host and port, only from `ztatement-authorizer` and `ztatement-relay`;
-  - out: TCP 443 to the webhook host's address, only from `ztatement-authorizer`.
+- **Host guard.** The authorizer host keeps a guard table whose incoming and outgoing chains drop by default. The authorizer needs no inbound exception, so the incoming chain, whose baseline the receiver's ingress checks, stays as it is. `ops/card_guard.py` adds only these outbound exceptions, and every other tailnet or private address stays blocked:
+  - TCP to the source relay's host and port, only from `ztatement-authorizer` and `ztatement-relay`;
+  - TCP 443 to the webhook host's address, only from `ztatement-authorizer`.
 
-  `guard.json` holds `table`, `interface` and `webhook`, the one address the webhook URL's name must resolve to. Where the host's resolver cannot resolve that name, the operator adds it to `/etc/hosts`. Every rule carries the tag `ztatement_card_v1`. The unit opens them as root before the start and closes them after the stop. A wider exception needs a new review.
-- **Receiver guard.** The receiver's ingress checks a baseline of the incoming chain before it opens its own rules for one receiver run. So the authorizer unit binds to `ztatement-ingress.service` and starts after it: the card rules are never present while that check runs, and the authorizer is reachable only while the receiver runs. The ingress config's `"card": true` option must stay off, because `card_guard.py` refuses a port that another rule already opens.
-- **TLS.** The authorizer uses the receiver's Tailscale pair. Staging links the pair as `/etc/ztatement-card/tls.crt` and `tls.key`. Each start copies them as root into the unit's runtime directory `/run/ztatement-card-authorizer/`, the key 0600 for `ztatement-authorizer`, and `authorizer.json` names those copies. So the key stays root-only on disk, and the copy goes away when the unit stops. `LoadCredential=` is not used, because it fails in an unprivileged container. A renewal restarts the authorizer after the receiver, if it runs, which copies the new pair.
+  `guard.json` holds `table`, `interface` and `webhook`, the one address the webhook URL's name must resolve to. Where the host's resolver cannot resolve that name, the operator adds it to `/etc/hosts`. Every rule carries the tag `ztatement_card_v1`. The unit opens them as root before the start and closes them after the stop; opening first removes any tagged rule left from an earlier run or release, inbound ones included. A wider exception needs a new review.
+- **Receiver guard.** The receiver's ingress is unchanged and the card units no longer depend on it. Its config's `"card": true` option, which opened a separate authorizer port, must stay off.
+- **TLS.** Only the receiver terminates TLS, with its own pair. The authorizer has no TLS pair. A renewal still restarts the authorizer after the receiver, which is harmless.
 - **mTLS.** There is one client identity on the authorizer host, with a 0600 copy each for `ztatement-authorizer` and `ztatement-relay`. Giving each its own identity would need a source that accepts two peers.
 - **Python.** The authorizer host has 3.13 and the Rakazo host 3.12, as the bundles expect. `card_facts.sh` checked both.
 
@@ -157,16 +169,14 @@ Not written yet:
 
 ### Staging
 
-`stage_card(role, revision, sha256, archive, configs, tls)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
+`stage_card(role, revision, sha256, archive, configs)` in `ops/stage.py` runs as root on the role's host, by an operator who is authorized to deploy. `configs` maps each config file name to reviewed JSON bytes kept outside Git:
 - `card-source`: `source.json`, whose `reader.provider` must be `/run/ztatement-card/provider.sock`
 - `card-authorizer`: `authorizer.json`, `verifier.json` (the pins), `signer.json`, `current.json` and `guard.json`
-
-For `card-authorizer`, `tls` names the receiver's certificate and key.
 
 It runs these steps in order and stops at the first failure:
 1. Check the machine type and the Python version: 3.12 for `card-source`, 3.13 for `card-authorizer`.
 2. Check the config files against the paths the units fix:
-   - the signer socket, the pins path and the TLS runtime-copy paths;
+   - the authorizer's keys (no listener, TLS pair or token), its signer socket and its pins path;
    - the host guard's exceptions, through `card_guard.plan`;
    - the state, ledger and status-socket directories, and the source index;
    - the same pins in `signer.json` and `verifier.json`, with the card audience (inventory row 10);
@@ -174,13 +184,13 @@ It runs these steps in order and stops at the first failure:
 3. Unpack the release into `/opt/ztatement/card-v1/<revision>`, with the same checks as the other roles.
 4. Refuse if an installed config or unit already has other content. Replacing one is a deliberate step.
 5. Import the role's programs from the release as `nobody`.
-6. Create the missing system users, each with its own group and no login shell.
+6. Create the missing system users, each with its own group and no login shell, and for `card-authorizer` the group `ztatement-card-front`.
 7. Run `systemd-analyze verify` on the release's units.
 8. Place the files:
    - the configs: owner root, the unit's group, mode 0640;
    - the signer's empty ledger: mode 0600; an existing ledger keeps its content;
-   - links to the receiver's TLS pair, which the unit copies at each start;
-   - the units, in `/etc/systemd/system`: mode 0644.
+   - the units, in `/etc/systemd/system`: mode 0644;
+   - for `card-authorizer`, the receiver's drop-in `ztatement-space.service.d/ztatement-card-front.conf`: mode 0644. It takes effect when the receiver restarts.
 
 It does not reload systemd and does not enable or start a unit. It creates no key, certificate, token or pin. Those files must be in place before the units are enabled.
 
@@ -198,8 +208,8 @@ It does not reload systemd and does not enable or start a unit. It creates no ke
 | 8 | Signer ledger | authorizer host | created empty at install; the signer refuses a missing ledger | `/var/lib/ztatement-card-signer/ledger.db`, 0600, without the `single_statement` index |
 | 9 | Signer socket | authorizer host | `ztatement-card-signer.socket` | `/run/ztatement-card-signer/sign.sock`, 0660, owner root, group `ztatement-authorizer` |
 | 10 | Verifier pins | authorizer host | operator, from the read-only checks | `profile: account-only`; `issuer` = Space id, `subject` = owner account id, `conversation` = resolved DM thread id, `audience` = `urn:t3:project:mcp:00000000-0000-4000-8000-000000000001`, `signer` (6), `source` (2). The audience is fixed: the card source signs with it (`source_reader.AUDIENCE`) and the authorizer's verifier accepts no other. It is not the site profile's audience, which only the card grant carries. Staging refuses any other value. |
-| 11 | Authorizer TLS certificate and key | authorizer host | the receiver's Tailscale certificate (`/etc/ztatement-space/<name>.crt` and `.key`), linked at staging | publicly trusted; copied at each start into the unit's runtime directory, so the key stays root-only on disk. A renewal restarts the authorizer after the receiver. |
-| 12 | `zloop` and `zozo` bearer tokens | authorizer host | generated on the host: 32 random bytes each, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop token is copied to the zloop host's `token_file` (0600). The owner enters the zozo token in Rakazo (owner step 2). |
+| 11 | Authorizer socket | authorizer host | `ztatement-card-authorizer.socket` | `/run/ztatement-card-mcp/authorizer.sock`, 0660, owner root, group `ztatement-card-front`; the receiver's binding names it as `mcp.cardBackend` |
+| 12 | Client tokens and their roles | the receiver's binding (`mcp.auth`, `mcp.peers`, `mcp.toolAccess`) | the existing receiver tokens; a zloop token generated on a host: 32 random bytes, as 64 hex | Only `sha256(token)` goes into `auth`. The zloop role gets `["open", "decision"]` and the zloop host's address as its peer; its token goes to the zloop host's `token_file` (0600). The Rakazo role adds `card` and `submit` to its list, so Rakazo keeps its one server entry and token. No token goes to the authorizer. |
 | 13 | Authorizer state | authorizer host | created by the service | SQLite in `/var/lib/ztatement-card-authorizer`, 0700 |
 | 14 | Webhook key file | authorizer host | **the owner** reveals it in Rakazo; written on the host | `/etc/ztatement-card/rakazo-webhook.key`, regular file, 0600, `ztatement-authorizer` |
 
@@ -210,13 +220,10 @@ Split by who can do it. Every step needs the components above to be running firs
 **The owner in the Rakazo UI** (needs the bot creator's own account):
 
 1. **Confirm the bot.** Read `ownerId` and `conversationMode` (read-only checks above). Stop if `ownerId` is not the owner.
-2. **Add the MCP server.** Integrations → Manage MCP servers → Add server:
-   - type: HTTP
-   - name: `ztatement-authorizer`. Note the slug Rakazo derives from it; tool names become `mcp__<slug>__card` and `mcp__<slug>__submit`.
-   - Server URL: `https://<authorizer host>:<port>/mcp`. Rakazo resolves the name and refuses a private or tailnet address (100.64.0.0/10) unless `MCP_ALLOW_PRIVATE_ENDPOINT=true` is set on its API and worker.
-   - Advanced: header name `Authorization`, value `Bearer <zozo token>`
-   - Bots: untick All bots, tick only the card bot
-3. **Allow only the two tools.** Call `mcp.assignments.list({botId})`. Then call `mcp.assignments.replace({botId, assignments})`, giving every listed assignment unchanged except the new server's entry: `{"serverId": "<new server id>", "allowAllTools": false, "allowedTools": ["card", "submit"]}`.
+2. **Keep the one ztatement server entry.** Do not add a second MCP server: the card pair comes through the existing entry for the receiver, with its URL (`https://<receiver name>/mcp`) and its token unchanged. Note the entry's slug; the tool names become `mcp__<slug>__card` and `mcp__<slug>__submit`. Rakazo shares that token across its bots, so do step 3 before the receiver's Rakazo role gains the pair.
+3. **Give the pair to the card bot only.** For each bot assigned to that server, call `mcp.assignments.list({botId})`, then `mcp.assignments.replace({botId, assignments})` with every listed assignment unchanged except that server's entry:
+   - the card bot: `{"serverId": "<server id>", "allowAllTools": false, "allowedTools": [<the tools it has now>, "card", "submit"]}`;
+   - every other bot: `"allowAllTools": false` and an explicit list without `card` and `submit`.
 4. **Allow rules.** In Settings → Approvals, or in the server's Tool permissions, add one Allow rule (match kind `tool`, effect `always_allow`) for `mcp__<slug>__card` and one for `mcp__<slug>__submit`. Change nothing else.
 5. **Webhook key.** After the card routine exists (ZoZo step 1, or the owner creates it from the same parameters), open it in the routine editor and choose Show key. Write the key into the host file in inventory row 14 through the operator's secure channel. Record the URL shown (`https://<rakazo host>/api/v1/bots/<bot id>/webhook`) as `webhook.url`. Only the creator can reveal the key, and the bot must never see it.
 6. **Other routines.** In the bot's routine list, give every other active routine whose webhook trigger is on a condition that does not match `zloop-card`, or turn that trigger off.
@@ -259,16 +266,16 @@ The source reads Rakazo rows with its own standing grant: purpose `card-authoriz
   - revocation, an unpinned signer and late statements
   - `invalidated`, `revoked`, `expired` and `unavailable` at `decision`
   - each relay failing
-- It then runs the production chain: webhook over HTTPS, mTLS relay, socket-activated signer, verifier subprocess and HTTPS roles with their error codes.
+- It then runs the production chain: webhook over HTTPS, mTLS relay, socket-activated signer and verifier subprocess. Every client goes through a real receiver front, with the authorizer on a Unix socket behind it. It checks each token's tools, the zloop wire sequence and error codes through the front, the front's refusals of malformed `toolAccess` and `cardBackend`, the authorizer's refusal of a missing or unknown role, and the lists and failures while the authorizer is down.
 - `tests/rakazo/provider_card_test.mjs` drives the Node provider through the Python reader. It covers the lookup by digest and window, the first-reply rule, duplicate cards and the 200-row limit.
 - `tests/ops/card_package_test.py` builds both bundles from a disposable repository. It checks the manifest and the unit commands, imports every program from the bundle alone, and starts the verifier with the base interpreter and only the bundle's `vendor/`. It also binds a site profile into `card-source`, refuses an invalid one, and imports the card origin and the supervisor from the extracted bundle with Node and Python.
 - `tests/ops/card_supervisor_test.py` mocks the subprocesses. It checks the grant rules, that cleanup touches only a login and tag with its marker, the socket hand-over, and that a start names nothing of the Space origin and passes the login and key only on stdin.
 - `tests/ops/card_stage_test.py` stages both bundles into a disposable root, using a host that records commands and creates users in memory. It covers:
-  - the files placed, with their modes;
-  - the users created, once;
+  - the files placed, with their modes, including the receiver's drop-in;
+  - the users and the front group created, once;
   - a kept ledger;
   - refused configs, refused changed files, and a failed import check or verify, after which nothing has been placed.
-- `tests/ops/card_guard_test.py` covers the host guard's rules, what they refuse, opening and closing against a guard table, and the unit's order and binding.
+- `tests/ops/card_guard_test.py` covers the host guard's rules, what they refuse, opening and closing against a guard table, removing an earlier release's inbound rules, the unit's order, and the socket's owner, group and mode.
 - `tests/ops/direct_ingress_test.py` covers the receiver guard's card option. `tests/ops/renew_restart_test.py` covers the authorizer's restart after a renewal.
 - `.venv/bin/python -IB tests/approval/card_mutations.py` disables each rule in a temporary copy. Every mutant must fail the test listed with it.
 
