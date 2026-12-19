@@ -72,6 +72,8 @@ def fake_stat(self, *, follow_symlinks=True):
 
 
 pathlib.Path.stat = fake_stat
+# Python 3.14 calls os.lstat directly from Path.lstat.
+pathlib.Path.lstat = lambda self: fake_stat(self, follow_symlinks=False)
 chowns = []
 
 

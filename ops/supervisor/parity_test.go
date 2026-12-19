@@ -17,10 +17,13 @@ import (
 	"testing"
 )
 
-// python returns the repository's interpreter. Without one the parity tests skip, unless
-// ZS_REQUIRE_PYTHON is set (tests/check.sh sets it).
+// python returns ZS_PYTHON or the repository's interpreter. Without one the parity tests skip,
+// unless ZS_REQUIRE_PYTHON is set (tests/check.sh sets it).
 func python(t *testing.T) string {
 	t.Helper()
+	if p := os.Getenv("ZS_PYTHON"); p != "" {
+		return p
+	}
 	if p, err := filepath.Abs("../../.venv/bin/python"); err == nil {
 		if _, err := os.Stat(p); err == nil {
 			return p

@@ -69,9 +69,11 @@ type answers struct {
 	Database        string   `json:"database"`
 	Canary          string   `json:"canary"`
 	CanaryExit      int      `json:"canaryExit"`
+	CanaryLife      string   `json:"canaryLife,omitempty"`
 	Ready           string   `json:"ready"`
 	ProviderLife    string   `json:"providerLife"`
 	EditBeforeReady []string `json:"editBeforeReady,omitempty"`
+	ReadyDelay      string   `json:"readyDelay,omitempty"`
 }
 
 func defaultAnswers() answers {

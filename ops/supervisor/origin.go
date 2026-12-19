@@ -45,20 +45,29 @@ const (
 	cardGroup   = "ztatement-card-source"
 )
 
-// errCanary means the canary refused this api image; the origin stays stopped until it changes.
+// errCanary means the canary found the pinned message different in this api image; the origin
+// stays stopped until the image changes.
 type errCanary struct{ image string }
 
 func (e errCanary) Error() string { return "canary did not match " + e.image }
+
+// errCanaryUnavailable is any other canary failure: no start, no answer in time, a crash or an
+// unknown answer. The origin stays stopped and tries again after 15 seconds.
+var errCanaryUnavailable = errors.New("canary unavailable")
 
 var errImageChanged = errors.New("api image changed")
 
 // errLifetime is RuntimeMaxSec=23h.
 var errLifetime = errors.New("23 hours passed")
 
-// How often the running checks look at the approval and, with follow, at the api image.
+// How often the running checks look at the approval and, with follow, at the api image, and how
+// long the canary and the provider's ready line may take.
 var (
-	approvalTick = 2 * time.Second
-	followTick   = 30 * time.Second
+	approvalTick  = 2 * time.Second
+	followTick    = 30 * time.Second
+	canaryTimeout = 60 * time.Second
+	readyTimeout  = 30 * time.Second
+	startTimeout  = 120 * time.Second // TimeoutStartSec
 )
 
 // errWaiting means the card origin has no passed canary for the running api image yet.
@@ -253,9 +262,15 @@ func (s *Supervisor) cycle(ctx context.Context) (err error) {
 	}()
 	lifetime, cancel := context.WithTimeout(ctx, 23*time.Hour)
 	defer cancel()
-	start, cancelStart := context.WithTimeout(lifetime, 120*time.Second)
+	start, cancelStart := context.WithTimeout(lifetime, startTimeout)
 	defer cancelStart()
 
+	// No card origin may start on what an earlier Space start verified.
+	if spec.Kind == "space" && s.cfg.Follow {
+		if err := s.dropVerified(); err != nil {
+			return err
+		}
+	}
 	if err := s.preflight(start); err != nil {
 		return err
 	}
@@ -307,29 +322,48 @@ func (s *Supervisor) cycle(ctx context.Context) (err error) {
 	}
 	exited := make(chan struct{})
 	go func() {
-		child.Wait() //nolint:errcheck // only its end matters
+		child.wait() //nolint:errcheck // only its end matters
 		close(exited)
 	}()
 	defer func() {
-		child.Process.Kill() //nolint:errcheck // the stop cleanup stops the container itself
+		child.cmd.Process.Kill() //nolint:errcheck // the stop cleanup stops the container itself
 		<-exited
 	}()
-	if err := s.ready(a); err != nil {
-		return err
-	}
-	// TimeoutStartSec=120s: an origin that took longer is never reported ready.
+	// TimeoutStartSec=120s: a start that took longer hands nothing over and never reports ready.
 	if start.Err() != nil {
 		return errors.New("start timed out")
+	}
+	if err := s.ready(a); err != nil {
+		return err
 	}
 	h.say("%s origin ready on %s", spec.Kind, image)
 	s.status("ready", image, "")
 	return s.watch(lifetime, exited, a, image)
 }
 
+// verifiedFor lets the card origin start only on the image the Space canary passed, under the
+// pin both origins are configured with now.
 func (s *Supervisor) verifiedFor(image string) error {
 	data, _, err := s.h.load(verified)
-	if err != nil || data["image"] != image {
+	if err != nil || !same(data, s.verifiedMark(image)) {
 		return errWaiting
+	}
+	return nil
+}
+
+// verifiedMark is the marker's content: the image and a digest of the canary pin.
+func (s *Supervisor) verifiedMark(image string) map[string]any {
+	p := s.cfg.Canary
+	pin, _ := pyDumps(map[string]any{
+		"group": p.Group, "bot": p.Bot, "messageId": p.MessageID, "textSha256": p.TextSha256,
+	}, ",", ":")
+	return map[string]any{"image": image, "pin": sha(pin)}
+}
+
+// dropVerified removes the marker; anything but its absence is an error.
+func (s *Supervisor) dropVerified() error {
+	if err := os.Remove(s.h.path(verified)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("follow marker: %w", err)
 	}
 	return nil
 }
@@ -417,21 +451,40 @@ func (s *Supervisor) runArgs(name, network, marker, image, entry string, feed bo
 		"--label", "org.ztatement.scope="+marker, image, entry)
 }
 
-func (s *Supervisor) start(ctx context.Context, args []string, input any) (*exec.Cmd, io.Reader, error) {
+// child is a started docker CLI whose output is read in the background: the first line as soon as
+// it arrives, then the rest, so that Wait runs only after every read from the pipe has ended.
+type child struct {
+	cmd   *exec.Cmd
+	first chan string   // the first line, or "" when the output ends without one
+	done  chan struct{} // closed when the output has ended
+}
+
+func (s *Supervisor) start(ctx context.Context, args []string, input any) (*child, error) {
 	cmd := exec.CommandContext(ctx, s.h.Docker, args...)
 	cmd.Env = s.h.dockerEnv()
 	cmd.Stderr = nil
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, nil, fmt.Errorf("provider: %w", err)
+		return nil, fmt.Errorf("provider: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, fmt.Errorf("provider: %w", err)
+		return nil, fmt.Errorf("provider: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("provider: %w", err)
+		return nil, fmt.Errorf("provider: %w", err)
 	}
+	c := &child{cmd: cmd, first: make(chan string, 1), done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		r := bufio.NewReaderSize(stdout, 4096)
+		text, err := r.ReadSlice('\n')
+		if err != nil {
+			text = nil
+		}
+		c.first <- string(text)
+		io.Copy(io.Discard, r) //nolint:errcheck // drained until the process ends
+	}()
 	payload, err := pyDumps(input, ", ", ": ")
 	if err == nil {
 		_, err = io.WriteString(stdin, payload)
@@ -440,57 +493,50 @@ func (s *Supervisor) start(ctx context.Context, args []string, input any) (*exec
 		err = cerr
 	}
 	if err != nil {
-		cmd.Process.Kill() //nolint:errcheck
-		cmd.Wait()         //nolint:errcheck
-		return nil, nil, fmt.Errorf("provider input: %w", err)
+		c.stop() //nolint:errcheck
+		return nil, fmt.Errorf("provider input: %w", err)
 	}
-	return cmd, stdout, nil
+	return c, nil
 }
 
-// line waits up to d for the first output line.
-func line(r io.Reader, d time.Duration) (string, error) {
-	got := make(chan string, 1)
-	go func() {
-		text, err := bufio.NewReader(r).ReadString('\n')
-		if err != nil {
-			text = ""
-		}
-		got <- text
-	}()
-	select {
-	case text := <-got:
-		return text, nil
-	case <-time.After(d):
-		return "", errors.New("no answer")
-	}
+// wait reaps the process once its output has ended. It is called once per child.
+func (c *child) wait() error {
+	<-c.done
+	return c.cmd.Wait()
+}
+
+func (c *child) stop() error {
+	c.cmd.Process.Kill() //nolint:errcheck // it may have ended already
+	return c.wait()
 }
 
 // canary runs the reference match in the candidate image under the fresh Space login, before
 // the origin serves. Only "match" lets the origin start; the result is recorded for the card.
+// Only "mismatch" refuses the image itself; every other failure is tried again.
 func (s *Supervisor) canary(ctx context.Context, network, marker, image, connection, key string) error {
-	os.Remove(s.h.path(verified)) //nolint:errcheck // absent is fine; a stale one must go
+	ctx, cancel := context.WithTimeout(ctx, canaryTimeout)
+	defer cancel()
 	pin := s.cfg.Canary
 	input := ordered{{"reader", connection}, {"key", key}, {"pin", map[string]any{
 		"group": pin.Group, "bot": pin.Bot, "messageId": pin.MessageID, "textSha256": pin.TextSha256,
 	}}}
-	cmd, out, err := s.start(ctx, s.runArgs(canaryName, network, marker, image, canaryEntry, false), input)
+	c, err := s.start(ctx, s.runArgs(canaryName, network, marker, image, canaryEntry, false), input)
 	if err != nil {
+		return errCanaryUnavailable
+	}
+	// The context kills the process at the deadline, which ends its output.
+	answer := <-c.first
+	werr := c.wait()
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return errCanaryUnavailable
+	case answer == "match\n" && werr == nil:
+		return s.writeVerified(image)
+	case answer == "mismatch\n" && errors.As(werr, &exit) && exit.ExitCode() == 1:
 		return errCanary{image}
 	}
-	answer, _ := line(out, 60*time.Second)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var werr error
-	select {
-	case werr = <-done:
-	case <-time.After(60 * time.Second):
-		cmd.Process.Kill() //nolint:errcheck
-		werr = <-done
-	}
-	if answer != "match\n" || werr != nil {
-		return errCanary{image}
-	}
-	return s.writeVerified(image)
+	return errCanaryUnavailable
 }
 
 func (s *Supervisor) writeVerified(image string) error {
@@ -498,7 +544,7 @@ func (s *Supervisor) writeVerified(image string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("follow marker: %w", err)
 	}
-	text, _ := pyDumps(map[string]any{"image": image}, ", ", ": ")
+	text, _ := pyDumps(s.verifiedMark(image), ", ", ": ")
 	tmp := filepath.Join(dir, ".verified")
 	os.Remove(tmp) //nolint:errcheck
 	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
@@ -507,20 +553,24 @@ func (s *Supervisor) writeVerified(image string) error {
 	return os.Rename(tmp, s.h.path(verified))
 }
 
-func (s *Supervisor) provider(ctx context.Context, network, marker, image, connection, key string) (*exec.Cmd, error) {
+func (s *Supervisor) provider(ctx context.Context, network, marker, image, connection, key string) (*child, error) {
 	// json.dumps({"reader": connection, "key": key}), in that order.
-	cmd, out, err := s.start(ctx, s.runArgs(s.spec.Name, network, marker, image, s.spec.Entry, true),
+	c, err := s.start(ctx, s.runArgs(s.spec.Name, network, marker, image, s.spec.Entry, true),
 		ordered{{"reader", connection}, {"key", key}})
 	if err != nil {
 		return nil, err
 	}
-	answer, err := line(out, 30*time.Second)
-	if err != nil || answer != "ready\n" {
-		cmd.Process.Kill() //nolint:errcheck
-		cmd.Wait()         //nolint:errcheck
-		return nil, errors.New("provider not ready")
+	timer := time.NewTimer(readyTimeout)
+	defer timer.Stop()
+	select {
+	case answer := <-c.first:
+		if answer == "ready\n" {
+			return c, nil
+		}
+	case <-timer.C:
 	}
-	return cmd, nil
+	c.stop() //nolint:errcheck
+	return nil, errors.New("provider not ready")
 }
 
 // ready is the checks after the provider's ready line, then the hand-over to the source.
@@ -622,10 +672,18 @@ var cardMarker = regexp.MustCompile(`^ztatement-card-[a-f0-9]{64}$`)
 // stop is the stop cleanup (ExecStopPost) for whatever an earlier run left behind.
 func (s *Supervisor) stop(ctx context.Context) error {
 	s.status("stopped", "", "")
+	// A stopped Space origin vouches for no image.
+	var derr error
+	if s.spec.Kind == "space" && s.cfg.Follow {
+		derr = s.dropVerified()
+	}
 	if err := s.preflight(ctx); err != nil {
 		return err
 	}
-	return s.cleanup(ctx)
+	if err := s.cleanup(ctx); err != nil {
+		return err
+	}
+	return derr
 }
 
 func (s *Supervisor) cleanup(ctx context.Context) error {

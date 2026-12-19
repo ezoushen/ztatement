@@ -1,7 +1,7 @@
 // The canary's wiring: the delegated reader, the tenant scope, the login check and the verdict.
 // The reference match itself is covered by group_source_test.mjs.
 import assert from "node:assert/strict";
-import { checkCanary } from "../../adapters/rakazo/canary.mjs";
+import { CanaryMismatch, checkCanary } from "../../adapters/rakazo/canary.mjs";
 
 const grant = {
   space: "s",
@@ -66,11 +66,10 @@ function setup() {
   assert(seen.checks >= 1);
 }
 
-// A refused or wrong verdict fails, and the client is still closed.
+// A refused or wrong verdict is a mismatch, and the client is still closed.
 for (const verdict of [
-  async () => {
-    throw new Error("no match");
-  },
+  async () => assert.fail("no such root"),
+  async () => assert.equal("other digest", "pinned digest"),
   async () => ({ messageId: "m", matched: false }),
   async () => ({ messageId: "other", matched: true }),
   async () => undefined,
@@ -78,8 +77,26 @@ for (const verdict of [
   const { seen, native, authorization } = setup();
   await assert.rejects(
     checkCanary({ native, authorization, connection, key: "c".repeat(64), pin }, verdict),
+    CanaryMismatch,
   );
   assert.equal(seen.closed, 2);
+}
+
+// A database or decryption error is not a mismatch, nor is a failed check after a grant change.
+for (const [label, verdict, check] of [
+  ["database", async () => { throw new Error("connection refused"); }, () => {}],
+  ["decryption", async () => { throw new TypeError("bad key"); }, () => {}],
+  ["grant changed", async () => assert.fail("no such root"), () => assert.fail("grant changed")],
+]) {
+  const { seen, native, authorization } = setup();
+  let calls = 0;
+  const changing = { ...authorization, check: () => (calls++ ? check() : undefined) };
+  await assert.rejects(
+    checkCanary({ native, authorization: changing, connection, key: "c".repeat(64), pin }, verdict),
+    (error) => !(error instanceof CanaryMismatch),
+    label,
+  );
+  assert.equal(seen.closed, 2, label);
 }
 
 // A bad pin or a login for another reader fails before any database client exists.
@@ -104,5 +121,5 @@ for (const [label, change] of [
 }
 
 console.log(
-  "PASS canary: match under the grant's tenant scope, refused or wrong verdicts fail, bad pins and other logins refused before the database",
+  "PASS canary: match under the grant's tenant scope, refused or wrong verdicts are mismatches, database, decryption and grant failures are not, bad pins and other logins refused before the database",
 );

@@ -27,9 +27,14 @@ The Python Space release uses its console image constant both as the reviewed ap
 
 1. The api image is the image of the one running `rakazo` api container whose health is `healthy`. No image is pulled: every `docker run` keeps `--pull=never`, and the image is already on the host. No container, more than one, an unhealthy one or an image that is not a `sha256:` digest refuses the start.
 2. Before the Space provider starts, the [canary](#the-canary) runs in that image under the fresh Space login. Only `match` lets the provider start.
-3. On any other result the Space origin cleans up, stays stopped and reports `canary did not match <image>` in its status and log. It does not retry that image. It checks the api image every 30 seconds and starts again once the image changes. Restarting the service retries the same image, for example after a new pin.
-4. The card origin in follow mode starts only if the Space canary passed on the same image: it reads the root-only marker `/run/ztatement-follow/verified`, which the Space supervisor deletes before each canary run and writes after a match. A card origin without a matching marker stays stopped with the reason `waiting for the Space canary` and tries again after 15 seconds.
-5. While running, each origin checks the api image every 30 seconds. A change stops it, and it starts again on the new image after its canary.
+3. When the canary answers `mismatch`, the Space origin cleans up, stays stopped and reports `canary did not match <image>` in its status and log. It does not retry that image. It checks the api image every 30 seconds and starts again once the image changes. Restarting the service retries the same image, for example after a new pin.
+4. Any other canary failure also keeps the provider stopped, with the reason `canary unavailable`. Examples: Docker cannot start it, it crashes, it gives another answer, or 60 seconds pass. The origin tries again after 15 seconds, as after any failed start.
+5. The card origin in follow mode starts only if the Space canary passed on the same image under the same pin. The Space supervisor keeps a root-only marker, `/run/ztatement-follow/verified`, holding the image and a SHA-256 of the pin:
+   - it deletes the marker before anything else at every start and in every stop cleanup, and any error other than its absence fails that start;
+   - it writes the marker only after a match.
+
+   A card origin without a matching marker stays stopped with the reason `waiting for the Space canary` and tries again after 15 seconds.
+6. While running, each origin checks the api image every 30 seconds. A change stops it, and it starts again on the new image after its canary.
 
 Every other check is kept: approval and grant, direct record, host name and Docker endpoint, MANIFEST, account files, database checks, the fresh 24-hour login, the socket and approval checks before hand-over, and the approval check every 2 seconds. Each failure denies.
 
@@ -41,7 +46,9 @@ The trust change is the one the [read path decision](rakazo-read-path.md#can-the
 
 - **The pin.** `canary` in the configuration holds `group`, `bot`, `messageId` and `textSha256`, the SHA-256 of the exact text of one nominated root message of the approved account. It holds no message text. The owner chooses the message.
 - **The container.** It runs with the provider's `docker run` restrictions: no capabilities, read-only, no new privileges, no log driver, the provider's user, and the approval directory read-only. It has no feed mount and is named `ztatement-standing-canary`.
-- **The result.** It reads `{"reader", "key", "pin"}` on stdin. Within 60 seconds it must print `match` and exit 0. A missing root, another digest, another bot or group, a decryption failure or a timeout all refuse.
+- **The result.** It reads `{"reader", "key", "pin"}` on stdin. Within 60 seconds in total it must print `match` and exit 0; at the deadline the supervisor kills it.
+  - It prints `mismatch` and exits 1 when the reference match's own checks fail or it returns another verdict: a missing root, another digest, another bot or group. The grant must still hold at that moment.
+  - Anything else counts as unavailable, not as a mismatch: a database or decryption error, a changed grant, a timeout.
 
 ## Equivalence with the systemd units
 
@@ -58,11 +65,11 @@ The trust change is the one the [read path decision](rakazo-read-path.md#can-the
 | `standing.conf` `chown --from=59000:59001 :ztatement-space` and back | The supervisor gives the feed directory and socket to the Space source's group after `ready`, under the same ownership condition, and takes them back in the cleanup. |
 | `OpenFile=PATH:NAME:read-only` | `launch --open NAME=PATH`: opened as root before the change of user, passed as fds 3.. with `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID`. |
 | `DynamicUser=yes` | A fixed uid and gid (`SPACE_SOURCE_ID`), unused on the host. |
-| `User=`, `Group=` (card source) | Compose `user:`. |
+| `User=`, `Group=` (card source) | Compose `user:`. The launcher refuses to start the service with uid 0, gid 0 or group 0 among its groups. |
 | `StateDirectory=`, `WorkingDirectory=`, `UMask=0077` | A bind mount and `STATE_DIRECTORY`; the launcher changes to the release and sets umask 077. |
 | `NoNewPrivileges=yes`, `CapabilityBoundingSet=` | `no-new-privileges`, `prctl(PR_SET_NO_NEW_PRIVS)`, `cap_drop: [ALL]`. The Space source keeps `SETUID` and `SETGID` only to change user; its permitted and effective sets are empty when Python starts. |
 | `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectKernelTunables`, `ProtectControlGroups` | A read-only container with only the named mounts, a private `/tmp`, and Docker's device, `/proc/sys` and cgroup defaults. Host `/run` is visible read-only, as under `ProtectSystem=strict`. |
-| `RestrictAddressFamilies=` | The launcher's seccomp filter on `socket(2)` returns `EAFNOSUPPORT` for other families, as systemd does. |
+| `RestrictAddressFamilies=` | The launcher's seccomp filter returns `EAFNOSUPPORT` for other families on `socket(2)`, as systemd does, and also on `socketpair(2)`, which systemd leaves alone. |
 | `LimitCORE=0` | `ulimits: core: 0`. |
 | `getent passwd 59000`, `getent group 59001` (and the card's ids) | The host's `/etc/passwd` and `/etc/group`, mounted read-only. |
 | `grp.getgrnam("ztatement-card-source")` | The host's `/etc/group`. |
@@ -74,7 +81,7 @@ The Python supervisors' `docker run`, `docker exec ... psql`, `docker ps`, `dock
 - `grant.json` and `binding.json` have sorted keys. The values are the same; the providers parse them as JSON. The provider's stdin keeps Python's key order.
 - Where Python would accept `true` or `1.0` for an integer (`validFrom`, `activatedAt`, `expiresAt`), the Go checks refuse.
 - Only the account files are read. A host with other name services (LDAP, SSSD) must keep the provider ids free there too.
-- The launcher's filter refuses system calls of other architectures (`EPERM`) instead of filtering them separately.
+- The launcher's filter refuses system calls of other architectures (`EPERM`) instead of filtering them separately, and filters `socketpair(2)` as well as `socket(2)`.
 - The sources' lifetime is not bound to the origins (`BindsTo=`, `Upholds=`). `depends_on` orders the first start only. While an origin restarts, its source keeps running, and every query to the absent or not yet handed-over socket fails, so nothing is signed without a provider. Docker's restart backoff (100 ms doubling to one minute) stands in for the sources' flat 15 seconds.
 - The supervisors run without network and without the other root capabilities.
 
@@ -105,8 +112,8 @@ These steps change no host.
 The host switch is a separate step:
 
 1. Stage both releases. Install `config.json`, `compose.yaml` and `.env` in `/etc/ztatement-supervisor`, owned by root. Start in pinned mode with the digests the units use now.
-2. Choose `SPACE_SOURCE_ID`, free on the host and outside 61184-65519, and set it as `space.sourceGid` too. Give it the Space source state: `chown -R ID:ID /var/lib/private/ztatement-space`.
-3. Stop and disable `ztatement-space`, `ztatement-origin`, `ztatement-card-source` and `ztatement-card-origin`. Their stop commands remove the logins, containers and run directories.
+2. Choose `SPACE_SOURCE_ID`, free on the host and outside 61184-65519, and set it as `space.sourceGid` too.
+3. Stop and disable `ztatement-space`, `ztatement-origin`, `ztatement-card-source` and `ztatement-card-origin`. Their stop commands remove the logins, containers and run directories. Only then give the stopped Space source's state to the new id: `chown -R ID:ID /var/lib/private/ztatement-space`.
 4. Run `docker compose --project-directory /etc/ztatement-supervisor up -d`.
 5. Check both healthchecks, a positive `verify_observation`, the card relay, and that no other `ztatement` container or login remains.
 6. Watch one 23-hour restart.
@@ -123,7 +130,12 @@ The Go binary is a 3.5 MB static executable. It replaces one Python interpreter 
 - **The canary pin.** The owner nominates the message for follow mode.
 - **The Space source ids.** `SPACE_SOURCE_ID` is chosen at the switch.
 - **Host-specific releases.** An installation that runs edited releases (for example, constants edited in place to re-pin) moves to bundles built from the merged revision. The configuration takes over those values.
-- **x86-64 filter.** The x86-64 seccomp filter is checked only by the filter interpreter in the tests. On Linux arm64 the launcher was checked in a container: fds, user, umask, no-new-privileges, empty capability sets, and `EAFNOSUPPORT` for `AF_INET6`, netlink and packet sockets. Emulated x86-64 refuses to install the filter, and the launcher then refuses to start.
+- **x86-64 filter.** The x86-64 seccomp filter is checked only by the filter interpreter in the tests. Emulated x86-64 refuses to install the filter, and the launcher then refuses to start.
+
+  On Linux arm64 the launcher was checked in a container:
+  - fds, user, umask, no-new-privileges and empty capability sets;
+  - `EAFNOSUPPORT` for `AF_INET6`, netlink and packet sockets and for an `AF_INET6` socketpair;
+  - refusal with gid 0 or group 0.
 
 ## Tests
 
@@ -133,8 +145,12 @@ The Go binary is a 3.5 MB static executable. It replaces one Python interpreter 
 - **Follow and the canary.** [`follow_test.go`](../ops/supervisor/follow_test.go) covers:
   - the running healthy image is used and nothing is pulled;
   - no, two, unhealthy or untagged api containers refuse;
-  - a mismatch, a failed exit or no answer keeps the provider stopped, deletes the marker, reports the reason, cleans up, waits on the same image and starts on a new one;
-  - the card waits for the marker;
+  - `mismatch` keeps the provider stopped, deletes the marker, reports the reason, cleans up, waits on the same image and starts on a new one;
+  - any other failure, including a Docker error, a crash, a wrong answer, a canary that cannot start and one that hangs past its deadline, keeps the provider stopped and is tried again on the same image;
+  - a provider that hangs without its ready line is stopped at its deadline;
+  - the card waits for a marker with the same image and pin;
+  - the Space origin deletes the marker first, fails closed when it cannot, and deletes it when it stops;
+  - a start past its deadline hands nothing over;
   - an api change restarts a following origin but not a pinned one;
   - approval changes before and after `ready` hand nothing over.
 - **Units.** [`units_test.go`](../ops/supervisor/units_test.go) covers configuration, approval, direct record, `load()`, MANIFEST, JSON, launcher flag and seccomp filter cases.

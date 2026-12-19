@@ -7,6 +7,10 @@ import { matchReference } from "./reference_check.mjs";
 
 const ID = /^[A-Za-z0-9_-]{1,192}$/;
 
+// The nominated root is not there as pinned: the image reads something else. Any other failure
+// (the database, decryption, a changed grant) is not a mismatch.
+export class CanaryMismatch extends Error {}
+
 export async function checkCanary(
   { native, authorization, connection, key, pin },
   match = matchReference,
@@ -46,11 +50,20 @@ export async function checkCanary(
       reader,
       check,
     };
-    const result = await native.runAsTenant(
-      { spaceId: space, userId: subject },
-      () => match(host, pin),
-    );
-    assert(result?.matched === true && result.messageId === pin.messageId);
+    let result;
+    try {
+      result = await native.runAsTenant(
+        { spaceId: space, userId: subject },
+        () => match(host, pin),
+      );
+    } catch (error) {
+      check();
+      if (error instanceof assert.AssertionError) throw new CanaryMismatch();
+      throw error;
+    }
+    if (!(result?.matched === true && result.messageId === pin.messageId)) {
+      throw new CanaryMismatch();
+    }
     return true;
   } finally {
     await client.prisma.$disconnect();

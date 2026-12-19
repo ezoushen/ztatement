@@ -60,10 +60,22 @@ func lastArg(c call) []string { return c.Argv[len(c.Argv)-2:] }
 
 func TestFollowRunsTheRunningHealthyImage(t *testing.T) {
 	f := newFixture(t, "space", true)
-	f.answer(func(a *answers) { a.APIImage = newImage })
+	f.answer(func(a *answers) { a.APIImage, a.ProviderLife = newImage, "1s" })
 	s, _ := f.supervisor(t, "space")
-	if err := s.cycle(context.Background()); err == nil || err.Error() != "origin stopped" {
+	done := make(chan error)
+	go func() { done <- s.cycle(context.Background()) }()
+	f.waitStatus(t, "space", func(m map[string]any) bool { return m["state"] == "ready" })
+	// While it serves, the marker names the image and the pin.
+	marker, _, err := s.h.load(verified)
+	if err != nil || !same(marker, s.verifiedMark(newImage)) || len(marker["pin"].(string)) != 64 {
+		t.Fatalf("verified marker %v %v", marker, err)
+	}
+	if err := <-done; err == nil || err.Error() != "origin stopped" {
 		t.Fatalf("cycle: %v", err)
+	}
+	// A stopped Space origin vouches for nothing.
+	if _, err := os.Lstat(f.path(verified)); !os.IsNotExist(err) {
+		t.Fatal("verified marker kept after the stop")
 	}
 	canary, provider := f.runs(canaryName), f.runs(spaceOrigin.Name)
 	if len(canary) != 1 || len(provider) != 1 {
@@ -101,10 +113,6 @@ func TestFollowRunsTheRunningHealthyImage(t *testing.T) {
 	if !(0 <= ci && ci < pi) {
 		t.Fatalf("canary %d, provider %d", ci, pi)
 	}
-	marker, _, err := s.h.load(verified)
-	if err != nil || marker["image"] != newImage {
-		t.Fatalf("verified marker %v %v", marker, err)
-	}
 	f.noPull(t)
 }
 
@@ -132,16 +140,25 @@ func TestFollowRefusesWithoutOneHealthyAPI(t *testing.T) {
 	}
 }
 
+// writeMark writes the marker a passed Space canary would write for image.
+func (f *fixture) writeMark(t *testing.T, s *Supervisor, image string) {
+	t.Helper()
+	text, err := pyDumps(s.verifiedMark(image), ", ", ": ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, f.path(verified), []byte(text), 0o600)
+}
+
 func TestCanaryMismatchKeepsTheOriginStopped(t *testing.T) {
 	for name, change := range map[string]func(*answers){
-		"mismatch":  func(a *answers) { a.Canary, a.CanaryExit = "Rakazo canary unavailable\n", 1 },
-		"exit":      func(a *answers) { a.Canary, a.CanaryExit = "match\n", 1 },
-		"no answer": func(a *answers) { a.Canary = "" },
+		"mismatch": func(a *answers) { a.Canary, a.CanaryExit = "mismatch\n", 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, "space", true)
 			// An earlier pass on this image must not survive a failed canary.
-			write(t, f.path(verified), []byte(`{"image": "`+apiImage+`"}`), 0o600)
+			s, _ := f.supervisor(t, "space")
+			f.writeMark(t, s, apiImage)
 			f.answer(change)
 			var out syncBuffer
 			ctx, cancel := context.WithCancel(context.Background())
@@ -198,7 +215,11 @@ func TestCanaryMismatchKeepsTheOriginStopped(t *testing.T) {
 func TestCardWaitsForTheSpaceCanary(t *testing.T) {
 	f := newFixture(t, "card", true)
 	s, _ := f.supervisor(t, "card")
-	for _, marker := range []string{"", `{"image": "` + newImage + `"}`} {
+	good, _ := pyDumps(s.verifiedMark(apiImage), ", ", ": ")
+	other, _ := pyDumps(s.verifiedMark(newImage), ", ", ": ")
+	// The marker a canary under another pin wrote for the same image.
+	stale := strings.Replace(good, s.verifiedMark(apiImage)["pin"].(string), strings.Repeat("0", 64), 1)
+	for _, marker := range []string{"", other, stale, `{"image": "` + apiImage + `"}`, strings.Replace(good, "}", `, "extra": 1}`, 1)} {
 		if marker != "" {
 			write(t, f.path(verified), []byte(marker), 0o600)
 		}
@@ -212,11 +233,11 @@ func TestCardWaitsForTheSpaceCanary(t *testing.T) {
 		}
 	}
 	// A marker that is not root's 0600 file does not count.
-	write(t, f.path(verified), []byte(`{"image": "`+apiImage+`"}`), 0o644)
+	write(t, f.path(verified), []byte(good), 0o644)
 	if err := s.cycle(context.Background()); !errors.Is(err, errWaiting) {
 		t.Fatalf("cycle: %v", err)
 	}
-	write(t, f.path(verified), []byte(`{"image": "`+apiImage+`"}`), 0o600)
+	write(t, f.path(verified), []byte(good), 0o600)
 	if err := s.cycle(context.Background()); err == nil || err.Error() != "origin stopped" {
 		t.Fatalf("cycle: %v", err)
 	}
@@ -370,5 +391,131 @@ func TestProviderNotReady(t *testing.T) {
 				t.Fatalf("%s left behind", p)
 			}
 		}
+	}
+}
+
+// Every canary failure other than "mismatch" keeps the provider stopped too, but is tried again
+// on the same image: a Docker error, a crash, a wrong answer or no answer in time.
+func TestCanaryFailureIsTriedAgain(t *testing.T) {
+	canaryTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { canaryTimeout = 60 * time.Second })
+	for name, change := range map[string]func(*answers){
+		"unavailable":       func(a *answers) { a.Canary, a.CanaryExit = "", 1 },
+		"docker error":      func(a *answers) { a.Canary, a.CanaryExit = "", 125 },
+		"match, exit 1":     func(a *answers) { a.Canary, a.CanaryExit = "match\n", 1 },
+		"mismatch, exit 0":  func(a *answers) { a.Canary, a.CanaryExit = "mismatch\n", 0 },
+		"no answer":         func(a *answers) { a.Canary, a.CanaryExit = "", 0 },
+		"hangs silent":      func(a *answers) { a.Canary, a.CanaryLife = "", "20s" },
+		"hangs after match": func(a *answers) { a.Canary, a.CanaryLife = "match\n", "20s" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "space", true)
+			f.answer(change)
+			var out syncBuffer
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan int)
+			began := time.Now()
+			go func() { done <- serve(ctx, f.host(&out), "space") }()
+			// Two runs on the same image, each well under the 20 s a hanging canary would take.
+			for len(f.runs(canaryName)) < 3 {
+				if time.Since(began) > 15*time.Second {
+					t.Fatalf("canary ran %d times", len(f.runs(canaryName)))
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			st := f.waitStatus(t, "space", func(m map[string]any) bool { return m["reason"] == "canary unavailable" })
+			cancel()
+			<-done
+			if st["state"] != "stopped" || len(f.runs(spaceOrigin.Name)) != 0 {
+				t.Fatalf("status %v, provider runs %d", st, len(f.runs(spaceOrigin.Name)))
+			}
+			if _, err := os.Lstat(f.path(verified)); !os.IsNotExist(err) {
+				t.Fatal("verified marker written")
+			}
+			if _, err := os.Stat(filepath.Join(f.state, "role")); !os.IsNotExist(err) {
+				t.Fatal("reader login left behind")
+			}
+			if strings.Contains(out.String(), "canary did not match") {
+				t.Fatalf("refused the image: %q", out.String())
+			}
+		})
+	}
+}
+
+// A canary that cannot even start is a failure to try again, not a refusal of the image.
+func TestCanaryThatCannotStart(t *testing.T) {
+	f := newFixture(t, "space", true)
+	s, _ := f.supervisor(t, "space")
+	s.h.Docker = f.path("/bin/missing")
+	err := s.canary(context.Background(), "net", "marker", apiImage, "postgres://x", readerKey)
+	var refused errCanary
+	if !errors.Is(err, errCanaryUnavailable) || errors.As(err, &refused) {
+		t.Fatalf("canary: %v", err)
+	}
+}
+
+// A provider that hangs without its ready line is stopped at the deadline.
+func TestProviderHangsWithoutReady(t *testing.T) {
+	readyTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { readyTimeout = 30 * time.Second })
+	f := newFixture(t, "card", false)
+	f.answer(func(a *answers) { a.Ready, a.ProviderLife = "", "20s" })
+	s, _ := f.supervisor(t, "card")
+	began := time.Now()
+	if err := s.cycle(context.Background()); err == nil || err.Error() != "provider not ready" {
+		t.Fatalf("cycle: %v", err)
+	}
+	if d := time.Since(began); d > 10*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+// The Space origin removes the marker before anything else, so a failed start leaves none.
+func TestSpaceDropsTheMarkerFirst(t *testing.T) {
+	f := newFixture(t, "space", true)
+	s, _ := f.supervisor(t, "space")
+	f.writeMark(t, s, apiImage)
+	s.h.Hostname = func() (string, error) { return "other-host", nil }
+	if err := s.cycle(context.Background()); err == nil || err.Error() != "preflight" && err.Error() != "not the source host" {
+		t.Fatalf("cycle: %v", err)
+	}
+	if _, err := os.Lstat(f.path(verified)); !os.IsNotExist(err) {
+		t.Fatal("verified marker kept")
+	}
+	// A marker that cannot be removed stops the start before the image, the login or a container;
+	// only the stop cleanup runs.
+	if err := os.MkdirAll(filepath.Join(f.path(verified), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.h.Hostname = func() (string, error) { return "source-example.example", nil }
+	if err := s.cycle(context.Background()); err == nil || !strings.HasPrefix(err.Error(), "follow marker") {
+		t.Fatalf("cycle: %v", err)
+	}
+	for _, c := range f.calls() {
+		if c.Argv[0] == "run" || strings.HasPrefix(c.Stdin, "BEGIN;\n") || strings.Contains(strings.Join(c.Argv, " "), "service=api") {
+			t.Fatalf("went on to %v", c.Argv)
+		}
+	}
+}
+
+// A start that passed TimeoutStartSec hands nothing over and never reports ready, even when the
+// provider's ready line comes after all.
+func TestLateStartHandsNothingOver(t *testing.T) {
+	startTimeout = 3 * time.Second
+	t.Cleanup(func() { startTimeout = 120 * time.Second })
+	for _, kind := range []string{"space", "card"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFixture(t, kind, false)
+			f.answer(func(a *answers) { a.ReadyDelay, a.ProviderLife = "4s", "10s" })
+			s, _ := f.supervisor(t, kind)
+			if err := s.cycle(context.Background()); err == nil || err.Error() != "start timed out" {
+				t.Fatalf("cycle: %v", err)
+			}
+			for _, c := range f.chownLog() {
+				if strings.Contains(c, " -1 ") || strings.HasSuffix(c, " 0 995") {
+					t.Fatalf("handed over: %s", c)
+				}
+			}
+		})
 	}
 }

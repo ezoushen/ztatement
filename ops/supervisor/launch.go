@@ -7,6 +7,7 @@ package main
 //     as fds 3.. with LISTEN_FDS, LISTEN_FDNAMES and LISTEN_PID
 //   - DynamicUser / User / Group                    -> --uid, --gid, --groups (after opening)
 //   - NoNewPrivileges, RestrictAddressFamilies      -> no_new_privs and a seccomp filter on socket(2)
+//     and socketpair(2)
 //   - StateDirectory, WorkingDirectory, UMask=0077  -> --state, the release, umask 077
 
 import (
@@ -91,9 +92,9 @@ func parseLaunch(args []string) (*launchSpec, error) {
 	return spec, nil
 }
 
-// Classic BPF for seccomp: allow everything except socket(2) outside the listed families,
-// which fails with EAFNOSUPPORT as under RestrictAddressFamilies. A foreign architecture
-// (and, on x86-64, the x32 range) fails with EPERM.
+// Classic BPF for seccomp: allow everything except socket(2) and socketpair(2) outside the listed
+// families, which fail with EAFNOSUPPORT as under RestrictAddressFamilies (which filters socket(2)
+// alone). A foreign architecture (and, on x86-64, the x32 range) fails with EPERM.
 const (
 	bpfLdWAbs = 0x00 | 0x00 | 0x20
 	bpfJeqK   = 0x05 | 0x10 | 0x00
@@ -113,7 +114,7 @@ type bpfInsn struct {
 	K      uint32
 }
 
-func socketFilter(arch, socketNr uint32, x32 bool, families []uint32) []bpfInsn {
+func socketFilter(arch uint32, x32 bool, calls, families []uint32) []bpfInsn {
 	p := []bpfInsn{
 		{Code: bpfLdWAbs, K: 4}, // seccomp_data.arch
 		{Code: bpfJeqK, Jt: 1, Jf: 0, K: arch},
@@ -123,8 +124,11 @@ func socketFilter(arch, socketNr uint32, x32 bool, families []uint32) []bpfInsn 
 	if x32 {
 		p = append(p, bpfInsn{Code: bpfJgeK, Jt: 0, Jf: 1, K: x32Bit}, bpfInsn{Code: bpfRetK, K: retErrno | errEPERM})
 	}
+	// Each filtered call jumps over the rest of the list and the allow to the domain check.
+	for i, nr := range calls {
+		p = append(p, bpfInsn{Code: bpfJeqK, Jt: uint8(len(calls) - i), Jf: 0, K: nr})
+	}
 	p = append(p,
-		bpfInsn{Code: bpfJeqK, Jt: 1, Jf: 0, K: socketNr},
 		bpfInsn{Code: bpfRetK, K: retAllow},
 		bpfInsn{Code: bpfLdWAbs, K: 16}, // low 32 bits of args[0], the domain
 	)

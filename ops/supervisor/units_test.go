@@ -113,6 +113,8 @@ func TestConfigFile(t *testing.T) {
 		"group writable": func() { os.Chmod(f.path(CONFIG), 0o664) },
 		"unknown field":  func() { write(t, f.path(CONFIG), []byte(strings.Replace(string(raw), `{`, `{"extra":1,`, 1)), 0o644) },
 		"trailing":       func() { write(t, f.path(CONFIG), append(append([]byte{}, raw...), []byte(" {}")...), 0o644) },
+		"trailing brace": func() { write(t, f.path(CONFIG), append(append([]byte{}, raw...), '}'), 0o644) },
+		"trailing ]":     func() { write(t, f.path(CONFIG), append(append([]byte{}, raw...), ']'), 0o644) },
 		"symlink": func() {
 			os.Rename(f.path(CONFIG), f.path(CONFIG)+".real")
 			os.Symlink(f.path(CONFIG)+".real", f.path(CONFIG))
@@ -350,11 +352,11 @@ func TestParseLaunch(t *testing.T) {
 
 func TestSocketFilter(t *testing.T) {
 	const amd64, arm64, i386 = 0xC000003E, 0xC00000B7, 0x40000003
-	const socketAMD64, socketARM64 = 41, 198
+	const socketAMD64, pairAMD64, socketARM64, pairARM64 = 41, 53, 198, 199
 	allow, eperm, eafnosupport := uint32(retAllow), uint32(retErrno|errEPERM), uint32(retErrno|errAFNOSUPPORT)
 	families := []uint32{2, 1} // inet, unix
-	amd := socketFilter(amd64, socketAMD64, true, families)
-	arm := socketFilter(arm64, socketARM64, false, families)
+	amd := socketFilter(amd64, true, []uint32{socketAMD64, pairAMD64}, families)
+	arm := socketFilter(arm64, false, []uint32{socketARM64, pairARM64}, families)
 	for _, tc := range []struct {
 		name             string
 		prog             []bpfInsn
@@ -365,9 +367,15 @@ func TestSocketFilter(t *testing.T) {
 		{"unix", amd, amd64, socketAMD64, 1, allow},
 		{"inet6", amd, amd64, socketAMD64, 10, eafnosupport},
 		{"netlink", amd, amd64, socketAMD64, 16, eafnosupport},
+		{"pair unix", amd, amd64, pairAMD64, 1, allow},
+		{"pair inet6", amd, amd64, pairAMD64, 10, eafnosupport},
+		{"pair tipc", amd, amd64, pairAMD64, 30, eafnosupport},
 		{"packet", arm, arm64, socketARM64, 17, eafnosupport},
 		{"arm unix", arm, arm64, socketARM64, 1, allow},
+		{"arm pair unix", arm, arm64, pairARM64, 1, allow},
+		{"arm pair netlink", arm, arm64, pairARM64, 16, eafnosupport},
 		{"read", amd, amd64, 0, 16, allow},
+		{"connect", amd, amd64, 42, 16, allow},
 		{"x32 socket", amd, amd64, 0x40000000 + socketAMD64, 16, eperm},
 		{"i386", amd, i386, 359, 16, eperm},
 		{"foreign on arm", arm, amd64, socketAMD64, 1, eperm},
@@ -376,9 +384,11 @@ func TestSocketFilter(t *testing.T) {
 			t.Errorf("%s: %#x, want %#x", tc.name, got, tc.want)
 		}
 	}
-	six := socketFilter(amd64, socketAMD64, true, []uint32{2, 10, 1})
-	if runFilter(six, amd64, socketAMD64, 10) != allow || runFilter(six, amd64, socketAMD64, 16) != eafnosupport {
-		t.Error("inet6 list")
+	six := socketFilter(amd64, true, []uint32{socketAMD64, pairAMD64}, []uint32{2, 10, 1})
+	for nr, want := range map[uint32]uint32{socketAMD64: allow, pairAMD64: allow} {
+		if runFilter(six, amd64, nr, 10) != want || runFilter(six, amd64, nr, 16) != eafnosupport {
+			t.Errorf("inet6 list, call %d", nr)
+		}
 	}
 }
 

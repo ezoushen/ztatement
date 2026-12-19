@@ -76,6 +76,9 @@ func serve(ctx context.Context, h *Host, kind string) int {
 				return 0
 			}
 			continue
+		case errors.Is(err, errCanaryUnavailable):
+			s.status("stopped", "", "canary unavailable")
+			h.say("%s origin stopped: canary unavailable, trying again", kind)
 		case errors.Is(err, errWaiting):
 			s.status("stopped", "", "waiting for the Space canary")
 			h.say("card origin waiting for the Space canary")

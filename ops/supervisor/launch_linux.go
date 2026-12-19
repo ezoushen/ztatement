@@ -64,7 +64,7 @@ func launch(args []string) error {
 			return fmt.Errorf("setuid: %w", err)
 		}
 	}
-	if os.Geteuid() == 0 {
+	if root() {
 		return errors.New("launch: refusing to run the service as root")
 	}
 	runtime.LockOSThread() // the filter and exec must happen on the same thread
@@ -75,7 +75,7 @@ func launch(args []string) error {
 	if err != nil {
 		return err
 	}
-	insns := socketFilter(arch, uint32(syscall.SYS_SOCKET), x32, spec.families)
+	insns := socketFilter(arch, x32, []uint32{syscall.SYS_SOCKET, syscall.SYS_SOCKETPAIR}, spec.families)
 	filter := make([]syscall.SockFilter, len(insns))
 	for i, in := range insns {
 		filter[i] = syscall.SockFilter{Code: in.Code, Jt: in.Jt, Jf: in.Jf, K: in.K}
@@ -103,6 +103,20 @@ func launch(args []string) error {
 		return fmt.Errorf("chdir: %w", err)
 	}
 	return syscall.Exec(spec.command[0], spec.command, env)
+}
+
+// root reports any root id: real, effective, group or supplementary group.
+func root() bool {
+	groups, err := os.Getgroups()
+	if err != nil || os.Getuid() == 0 || os.Geteuid() == 0 || os.Getgid() == 0 || os.Getegid() == 0 {
+		return true
+	}
+	for _, g := range groups {
+		if g == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func fcntlDup(fd, min int) (int, error) {

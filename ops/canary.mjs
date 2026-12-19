@@ -1,8 +1,9 @@
 // Entrypoint for the canary on the Rakazo host: the reference match in the api image an origin is
-// about to use. The supervisor starts it with the Space origin's login; it prints "match" or fails.
+// about to use. The supervisor starts it with the Space origin's login. It prints "match", or
+// "mismatch" with exit status 1 when the pinned root reads differently, or fails without either.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { checkCanary } from "../adapters/rakazo/canary.mjs";
+import { CanaryMismatch, checkCanary } from "../adapters/rakazo/canary.mjs";
 import { authority, nativeDb } from "../adapters/rakazo/group_origin.mjs";
 
 const { space } = JSON.parse(readFileSync(new URL("./site.json", import.meta.url)));
@@ -33,7 +34,11 @@ async function main() {
   });
   console.log("match");
 }
-main().catch(() => {
+main().catch((error) => {
+  if (error instanceof CanaryMismatch) {
+    process.stdout.write("mismatch\n", () => process.exit(1));
+    return;
+  }
   console.error("Rakazo canary unavailable");
   process.exit(1);
 });

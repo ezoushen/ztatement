@@ -36,8 +36,11 @@ type answers struct {
 	Database     string   `json:"database"`
 	Canary       string   `json:"canary"`
 	CanaryExit   int      `json:"canaryExit"`
+	CanaryLife   string   `json:"canaryLife,omitempty"` // how long the canary runs after its answer
 	Ready        string   `json:"ready"`
 	ProviderLife string   `json:"providerLife"`
+	// ReadyDelay waits before the provider's ready line.
+	ReadyDelay string `json:"readyDelay,omitempty"`
 	// EditBeforeReady changes one file just before the provider's ready line: path, old, new.
 	EditBeforeReady []string `json:"editBeforeReady,omitempty"`
 }
@@ -201,6 +204,10 @@ func snapshot(argv []string) (map[string]string, map[string]string) {
 func provide(a answers, argv []string) (string, int) {
 	if flagValue(argv, "--name") == canaryName {
 		fmt.Print(a.Canary)
+		os.Stdout.Sync() //nolint:errcheck
+		if life, err := time.ParseDuration(a.CanaryLife); err == nil {
+			time.Sleep(life)
+		}
 		return "", a.CanaryExit
 	}
 	sock := ""
@@ -217,6 +224,9 @@ func provide(a answers, argv []string) (string, int) {
 		return "", 1
 	}
 	l.SetUnlinkOnClose(false)
+	if delay, err := time.ParseDuration(a.ReadyDelay); err == nil {
+		time.Sleep(delay)
+	}
 	if e := a.EditBeforeReady; len(e) == 3 {
 		text, err := os.ReadFile(e[0])
 		if err != nil || os.WriteFile(e[0], []byte(strings.Replace(string(text), e[1], e[2], 1)), 0o600) != nil {
