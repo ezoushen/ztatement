@@ -1,7 +1,7 @@
 [Unit]
 Description=ztatement private service node (%i)
-After=network-online.target receiver-guard.service
-Requisite=receiver-guard.service
+After=network-online.target @GUARD@.service
+Requisite=@GUARD@.service
 ConditionPathExists=/etc/ztatement-edge/node.json
 
 [Service]

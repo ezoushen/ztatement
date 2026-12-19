@@ -7,7 +7,9 @@ ORIGIN = "ztatement-origin.service"
 INGRESS = "ztatement-ingress.service"
 
 
-def units(role, revision):
+def units(role, revision, guard=None):
+    """guard: the receiver guard's names, refused unless receiver_guard.check() accepts them;
+    by default the host's (receiver_guard.names())."""
     assert role in ("source", "receiver") and re.fullmatch("[a-f0-9]{40}", revision)
     release = "/opt/ztatement/space-v1/" + revision
     base = "/usr/bin/python3 -IB " + release + "/ops/"
@@ -51,16 +53,23 @@ TimeoutStopSec=90s
 WantedBy=multi-user.target
 """,
         }
+    try:
+        from receiver_guard import check, names
+    except ImportError:  # imported as ops.<module>
+        from ops.receiver_guard import check, names
+
+    guard = names() if guard is None else check(guard)
+    unit = guard["unit"] + ".service"
     return {
         WATCHER + ".d/standing.conf": f"""[Unit]
 Upholds={INGRESS}
-Requires=receiver-guard.service
-After=receiver-guard.service
+Requires={unit}
+After={unit}
 {start}""",
         INGRESS: f"""[Unit]
 Description=ztatement Space ingress on the existing Tailnet node
-BindsTo={WATCHER} receiver-guard.service
-After={WATCHER} receiver-guard.service tailscaled.service
+BindsTo={WATCHER} {unit}
+After={WATCHER} {unit} tailscaled.service
 ConditionPathExists=/etc/ztatement-space/ingress.json
 
 [Service]

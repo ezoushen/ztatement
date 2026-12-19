@@ -38,6 +38,7 @@ specific = {
         "ztatement/runtime/edge_runtime.py",
         "ztatement/runtime/messages.py",
         "ops/direct_ingress.py",
+        "ops/receiver_guard.py",
         "ops/renew.py",
         "ops/ztatement-renew.service",
         "ops/ztatement-renew.timer",
