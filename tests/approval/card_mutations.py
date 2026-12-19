@@ -26,6 +26,7 @@ GUARD = [sys.executable, "-IB", "tests/ops/card_guard_test.py"]
 GUARD_NAMES = [sys.executable, "-IB", "tests/ops/receiver_guard_test.py"]
 STANDING = [sys.executable, "-IB", "tests/ops/standing_test.py"]
 PROVISION = [sys.executable, "-IB", "tests/ops/provision_test.py"]
+FACTS = [sys.executable, "-IB", "tests/ops/card_facts_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -461,9 +462,37 @@ MUTANTS = [
     (
         "the guard table must be one inet table name",
         "ops/receiver_guard.py",
-        'r"inet [a-z][a-z0-9_]{0,31}"',
-        'r".+"',
+        'r"inet [a-z][a-z_]{0,31}", table',
+        'r".+", table',
         GUARD_NAMES,
+    ),
+    (
+        "the receiver guard's table rule matches the card guard's: no digits",
+        "ops/receiver_guard.py",
+        'r"inet [a-z][a-z_]{0,31}", table',
+        'r"inet [a-z][a-z0-9_]{0,31}", table',
+        GUARD,
+    ),
+    (
+        "card_facts.sh lists the host's guard table, not a fixed one",
+        "ops/checks/card_facts.sh",
+        "nft list chain $table incoming",
+        "nft list chain inet receiver_guard incoming",
+        FACTS,
+    ),
+    (
+        "card_facts.sh refuses a guard table the receiver guard refuses",
+        "ops/checks/card_facts.sh",
+        'and re.fullmatch(r"inet [a-z][a-z_]{0,31}", guard["table"])',
+        'and re.fullmatch(r"inet .+", guard["table"])',
+        FACTS,
+    ),
+    (
+        "provisioning keeps the names file bytes it checked, read once",
+        "ops/provision.py",
+        "    return kept\n",
+        "    return path.read_bytes() if path.is_file() else None\n",
+        PROVISION,
     ),
     (
         "the standing units bind the host's guard unit",

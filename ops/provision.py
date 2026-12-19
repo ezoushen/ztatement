@@ -115,6 +115,20 @@ def place(enrolled, config, kept):
     previous.rmdir()
 
 
+def guard_names(command, path):
+    """Check that the receiver guard's unit is active and return its names file's bytes (None without
+    one). The file is read once: the unit checked and the bytes kept come from the same read, so a file
+    changed afterwards fails vacant() instead of being carried over."""
+    try:
+        from receiver_guard import read
+    except ImportError:  # imported as ops.<module>
+        from ops.receiver_guard import read
+
+    guard, kept = read(path)
+    command("systemctl", "is-active", "--quiet", guard["unit"])
+    return kept
+
+
 def install(role, revision, manifest):
     assert sys.flags.optimize == 0 and os.geteuid() == 0
     assert re.fullmatch("[a-f0-9]{40}", revision) and role in ("source", "receiver")
@@ -141,14 +155,12 @@ def install(role, revision, manifest):
     kept = None
     if role == "receiver":
         try:
-            from receiver_guard import PATH, names
+            from receiver_guard import PATH
         except ImportError:  # imported as ops.<module>
-            from ops.receiver_guard import PATH, names
+            from ops.receiver_guard import PATH
 
-        command("systemctl", "is-active", "--quiet", names()["unit"])
         assert PATH == config / GUARD_NAMES
-        if PATH.is_file():
-            kept = PATH.read_bytes()
+        kept = guard_names(command, PATH)
     sys.path.insert(0, str(folder / "vendor"))
     for path in (
         unit,
