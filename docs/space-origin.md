@@ -1,6 +1,6 @@
 # Example source adapter · Rakazo
 
-[Architecture](architecture.md) · [Public fingerprints](owner-check.md) · [Operations and rollback](space-deployment.md)
+[Architecture](architecture.md) · [Public fingerprints](owner-check.md) · [Operations and rollback](space-deployment.md) · [Read path decision](rakazo-read-path.md)
 
 The recorded adapter uses a read-only database role and a site issuer. These choices belong to the Rakazo integration. Other producers must independently establish provenance and implement the [receiver contract](receiver.md).
 
