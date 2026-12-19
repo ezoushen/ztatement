@@ -1,13 +1,12 @@
-# Authorizer host: the card authorizer's HTTPS MCP edge. Reads /etc/ztatement-card/authorizer.json, the verifier
-# pins, its relay identity and the webhook key. Its TLS pair is the receiver's, which staging links into
-# /etc/ztatement-card; each start copies it into the service's private runtime directory, so the key stays
-# root-only on disk. card_guard.py opens the host guard's exceptions for this run and closes them after.
-# It runs only while the receiver's ingress runs, after that ingress has checked its baseline.
+# Authorizer host: the card authorizer, behind the receiver's MCP front. Reads /etc/ztatement-card/authorizer.json,
+# the verifier pins, its relay identity and the webhook key. It has no network listener: systemd passes it
+# ztatement-card-authorizer.socket, which only root and the receiver (group ztatement-card-front) can open.
+# card_guard.py opens the host guard's outbound exceptions for this run and closes them after.
 [Unit]
 Description=ztatement card authorizer
 Wants=network-online.target
-After=network-online.target ztatement-card-signer.socket ztatement-card-current.service ztatement-ingress.service
-BindsTo=ztatement-ingress.service
+Requires=ztatement-card-authorizer.socket
+After=network-online.target ztatement-card-authorizer.socket ztatement-card-signer.socket ztatement-card-current.service
 ConditionPathExists=/etc/ztatement-card/authorizer.json
 ConditionPathExists=/etc/ztatement-card/guard.json
 
@@ -17,14 +16,10 @@ User=ztatement-authorizer
 Group=ztatement-authorizer
 StateDirectory=ztatement-card-authorizer
 StateDirectoryMode=0700
-RuntimeDirectory=ztatement-card-authorizer
-RuntimeDirectoryMode=0700
 UMask=0077
 WorkingDirectory=/opt/ztatement/card-v1/@REVISION@
 ExecStartPre=/usr/bin/sha256sum --quiet --check MANIFEST
 ExecStartPre=+/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_guard.py open
-ExecStartPre=+/usr/bin/install -m 0644 -o root -g root /etc/ztatement-card/tls.crt /run/ztatement-card-authorizer/tls.crt
-ExecStartPre=+/usr/bin/install -m 0600 -o ztatement-authorizer -g ztatement-authorizer /etc/ztatement-card/tls.key /run/ztatement-card-authorizer/tls.key
 ExecStart=/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_launch.py authorizer /etc/ztatement-card/authorizer.json
 ExecStopPost=+/usr/bin/python3 -IB /opt/ztatement/card-v1/@REVISION@/ops/card_guard.py close
 ProtectSystem=strict
@@ -41,4 +36,4 @@ Restart=on-failure
 RestartSec=15
 
 [Install]
-WantedBy=ztatement-ingress.service
+WantedBy=multi-user.target

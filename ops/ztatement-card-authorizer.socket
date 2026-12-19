@@ -1,0 +1,16 @@
+# Authorizer host: the card authorizer's only entry. The receiver's MCP front connects here for the roles whose
+# toolAccess names a card pair. Only root and members of ztatement-card-front (the receiver, through
+# ztatement-card-front.conf) can open it.
+[Unit]
+Description=ztatement card authorizer socket, for the receiver's MCP front
+
+[Socket]
+ListenStream=/run/ztatement-card-mcp/authorizer.sock
+SocketUser=root
+SocketGroup=ztatement-card-front
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target

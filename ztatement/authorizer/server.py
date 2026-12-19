@@ -1,8 +1,11 @@
-"""HTTPS MCP edge of the authorizer. Each bearer token maps to one role and only that role's tools.
+"""MCP backend of the authorizer, behind the receiver's HTTPS MCP front. Two roles, each with only its tools.
 
-zloop: open, decision. ZoZo: card, submit. The process holds the relay client identity, the signer socket
-and the Rakazo webhook key for the card routine; it holds no source, signer or owner key.
-The wire contract for zloop is docs/authorizer-interface.md.
+zloop: open, decision. ZoZo: card, submit. The front authenticates the bearer token, resolves its role from
+the receiver's role table and names the backend role in the `ztatement-role` header. This process has no
+network listener: it serves the socket systemd passes it, which only root and the front can open.
+It holds the relay client identity, the signer socket and the Rakazo webhook key for the card routine;
+it holds no source, signer or owner key, and no client token. The wire contract for zloop is
+docs/authorizer-interface.md.
 """
 
 import inspect
@@ -12,9 +15,7 @@ import re
 import ssl
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
-from hashlib import sha256
 from pathlib import Path
-from secrets import compare_digest
 
 import httpx
 import uvicorn
@@ -177,18 +178,15 @@ def role_server(authorizer, tools, codes):
     return server
 
 
-def build(authorizer, host, auth, peers=None):
-    require(set(auth) == set(TOOLS) and len(set(auth.values())) == len(auth))
-    require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
-    require(peers is None or set(peers) == set(auth))
+def build(authorizer):
     managers = {
         role: StreamableHTTPSessionManager(
-            role_server(authorizer, TOOLS[role], codes=role == "zloop"),
+            role_server(authorizer, tools, codes=role == "zloop"),
             stateless=True,
             json_response=True,
             max_request_body_size=16384,
         )
-        for role in auth
+        for role, tools in TOOLS.items()
     }
 
     @asynccontextmanager
@@ -205,22 +203,12 @@ def build(authorizer, host, auth, peers=None):
             def values(name):
                 return [v for k, v in headers if k == name]
 
-            tokens = values(b"authorization")
-            if (
-                scope["scheme"] == "https"
-                and values(b"host") == [host.encode()]
-                and not values(b"origin")
-                and len(tokens) == 1
-                and re.fullmatch(rb"Bearer [0-9a-f]{64}", tokens[0])
-            ):
-                fingerprint = sha256(tokens[0][7:]).hexdigest()
-                for role, expected in auth.items():
-                    if compare_digest(expected, fingerprint):
-                        if peers is not None and (
-                            not scope.get("client") or scope["client"][0] != peers[role]
-                        ):
-                            break
-                        return await managers[role].handle_request(scope, receive, send)
+            # The socket admits only root and the front, which has already checked the token and peer.
+            roles = values(b"ztatement-role")
+            if not values(b"origin") and len(roles) == 1:
+                manager = managers.get(roles[0].decode("ascii", "replace"))
+                if manager is not None:
+                    return await manager.handle_request(scope, receive, send)
             await Response(status_code=401)(scope, receive, send)
 
     return Starlette(
@@ -232,26 +220,13 @@ def build(authorizer, host, auth, peers=None):
 
 def load(path):
     config = json.loads(path.read_bytes())
-    keys = {
-        "host",
-        "bind",
-        "port",
-        "cert",
-        "key",
-        "auth",
-        "state",
-        "verifier",
-        "bot",
-        "signer",
-        "relay",
-        "webhook",
-    }
-    require(keys <= set(config) <= keys | {"peers"})
+    keys = {"state", "verifier", "bot", "signer", "relay", "webhook"}
+    require(set(config) == keys)
     verifier = Path(config["verifier"])
     pins = project_pins(verifier)
     require(pins["profile"] == "account-only")
     require(isinstance(config["bot"], str) and re.fullmatch(ID, config["bot"]))
-    paths = [Path(config[k]) for k in ("state", "signer", "cert", "key")] + [verifier]
+    paths = [Path(config[k]) for k in ("state", "signer")] + [verifier]
     require(all(p.is_absolute() for p in paths))
     relay = config["relay"]
     require(set(relay) == {"host", "port", "ca", "cert", "key", "peer"})
@@ -272,20 +247,14 @@ def load(path):
         keys,
         Chain(relay, config["signer"], verifier, webhook),
     )
-    app = build(authorizer, config["host"], config["auth"], config.get("peers"))
+    app = build(authorizer)
     return config, app
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     config, app = load(Path(sys.argv[1]))
-    uvicorn.run(
-        app,
-        host=config["bind"],
-        port=config["port"],
-        ssl_certfile=config["cert"],
-        ssl_keyfile=config["key"],
-        access_log=False,
-        proxy_headers=False,
-        ws="none",
-    )
+    # systemd passes ztatement-card-authorizer.socket as the only descriptor, number 3.
+    require(os.environ.get("LISTEN_PID") == str(os.getpid()))
+    require(os.environ.get("LISTEN_FDS") == "1")
+    uvicorn.run(app, fd=3, access_log=False, proxy_headers=False, ws="none")

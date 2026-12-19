@@ -1,4 +1,10 @@
-"""Receiver HTTPS MCP edge. No signing keys or owner operations in this process."""
+"""Receiver HTTPS MCP edge: the one MCP front. No signing keys or owner operations in this process.
+
+Each bearer token resolves to one role, and the role's tool list decides what that connection lists and
+calls. verify_observation runs here. A card pair (open and decision, or card and submit) runs in the card
+authorizer, reached over its local socket; this process never holds the authorizer's webhook key, relay
+identity or signer socket.
+"""
 
 import asyncio
 import json
@@ -12,6 +18,7 @@ from ipaddress import ip_address, ip_network
 from pathlib import Path
 from secrets import compare_digest, token_hex
 
+import httpx
 import uvicorn
 from mcp import types
 from mcp.server.lowlevel import Server
@@ -155,6 +162,102 @@ def role_server(pins, role, folder, status):
     return server
 
 
+VERIFY = "verify_observation"
+# The authorizer's two roles and the pair of tools each one serves.
+CARD_SIDES = {"zloop": ("open", "decision"), "zozo": ("card", "submit")}
+
+
+def card_side(tools):
+    """The authorizer role a toolAccess list grants, or None. A list is empty, verify_observation, one card
+    pair, or verify_observation and one card pair."""
+    require(
+        isinstance(tools, list)
+        and all(isinstance(t, str) for t in tools)
+        and len(set(tools)) == len(tools)
+    )
+    card = set(tools) - {VERIFY}
+    if not card:
+        return None
+    sides = [side for side, pair in CARD_SIDES.items() if card == set(pair)]
+    require(len(sides) == 1)
+    return sides[0]
+
+
+class CardBackend:
+    """One role's view of the authorizer: MCP JSON-RPC over its local socket, naming the backend role."""
+
+    def __init__(self, path, side):
+        self.path, self.side = path, side
+        # The authorizer's own wording when it cannot answer: zloop reads codes, the card bot DENIED.
+        self.failure = "unavailable" if side == "zloop" else "DENIED"
+
+    async def rpc(self, method, params):
+        packet = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-06-18",
+            "Ztatement-Role": self.side,
+        }
+        transport = httpx.AsyncHTTPTransport(uds=self.path)
+        async with httpx.AsyncClient(
+            transport=transport, timeout=60, trust_env=False
+        ) as http:
+            response = await http.post(
+                "http://authorizer/mcp", json=packet, headers=headers
+            )
+        require(response.status_code == 200 and len(response.content) <= 1048576)
+        reply = response.json()
+        require(reply.get("id") == 1 and "result" in reply)
+        return reply["result"]
+
+    async def tools(self):
+        listed = await self.rpc("tools/list", {})
+        pair = CARD_SIDES[self.side]
+        return [
+            types.Tool.model_validate(t) for t in listed["tools"] if t["name"] in pair
+        ]
+
+    async def call(self, name, arguments):
+        result = await self.rpc("tools/call", {"name": name, "arguments": arguments})
+        return types.CallToolResult.model_validate(result)
+
+
+def card_server(local, backend):
+    """A role's tools: the local server's, then the authorizer's pair for the role's card side.
+
+    verify_observation goes to the local server, with its own checks. Every other name goes to the
+    backend role, which serves only its pair and answers anything else with its own refusal. If the
+    authorizer is down, its tools are not listed and calls to them fail as the authorizer's own
+    failures read: `unavailable` for zloop, DENIED for the card bot.
+    """
+    server = Server("ztatement")
+    listed = local.request_handlers[types.ListToolsRequest]
+    called = local.request_handlers[types.CallToolRequest]
+
+    @server.list_tools()
+    async def tools():
+        own = list((await listed(None)).root.tools)
+        try:
+            return own + await backend.tools()
+        except Exception:  # noqa: BLE001 - the authorizer is unavailable; list only local tools
+            return own
+
+    # The backend checks its own arguments, so its refusal codes reach the client unchanged.
+    @server.call_tool(validate_input=False)
+    async def call(name, arguments):
+        if name == VERIFY:
+            params = types.CallToolRequestParams(name=name, arguments=arguments)
+            request = types.CallToolRequest(method="tools/call", params=params)
+            return (await called(request)).root
+        try:
+            return await backend.call(name, arguments)
+        except Exception:  # noqa: BLE001 - no backend details at this boundary
+            text = types.TextContent(type="text", text=backend.failure)
+            return types.CallToolResult(isError=True, content=[text])
+
+    return server
+
+
 def valid_hostname(name):
     return (
         isinstance(name, str)
@@ -182,6 +285,7 @@ def build(
     hostname=None,
     tool_access=None,
     expires_at=None,
+    card_backend=None,
 ):
     if observations is not None:
         from ztatement.runtime.observations import server
@@ -239,15 +343,19 @@ def build(
     if hostname is not None:
         require(multi and valid_hostname(hostname) and bot is None and bot_host is None)
         require(isinstance(tool_access, dict) and set(tool_access) == set(auth))
+        sides = {role: card_side(tools) for role, tools in tool_access.items()}
+        require((card_backend is not None) == any(sides.values()))
         require(
-            all(tools in ([], ["verify_observation"]) for tools in tool_access.values())
+            card_backend is None
+            or (isinstance(card_backend, str) and Path(card_backend).is_absolute())
         )
         require(isinstance(expires_at, dict) and expires_at.keys() <= auth.keys())
         require(all(type(t) is int and t > 0 for t in expires_at.values()))
         port = host.rsplit(":", 1)[1]
         host = hostname if port == "443" else f"{hostname}:{port}"
     else:
-        require(tool_access is None and expires_at is None)
+        require(tool_access is None and expires_at is None and card_backend is None)
+        sides = {}
     clients = {host.encode(): auth}
     if bot is not None:
         require(observations is not None and peers is not None)
@@ -267,13 +375,21 @@ def build(
             }
         return observations
 
+    def role_app(role):
+        if observations is None:
+            return role_server(pins, role, folder, status)
+        local = server(
+            view(role), allow_verify=tool_access is None or VERIFY in tool_access[role]
+        )
+        if sides.get(role) is None:
+            return local
+        return card_server(local, CardBackend(card_backend, sides[role]))
+
+    # zloop's interface allows POST only: a GET would hold an idle event stream open.
+    posts_only = {role for role, side in sides.items() if side == "zloop"}
     managers = {
         role: StreamableHTTPSessionManager(
-            server(
-                view(role), allow_verify=tool_access is None or bool(tool_access[role])
-            )
-            if observations is not None
-            else role_server(pins, role, folder, status),
+            role_app(role),
             stateless=True,
             json_response=True,
             max_request_body_size=16384,
@@ -317,6 +433,8 @@ def build(
                             not scope.get("client") or scope["client"][0] != peers[role]
                         ):
                             break
+                        if role in posts_only and scope["method"] != "POST":
+                            return await Response(status_code=405)(scope, receive, send)
                         return await managers[role].handle_request(scope, receive, send)
             await Response(status_code=401)(scope, receive, send)
 

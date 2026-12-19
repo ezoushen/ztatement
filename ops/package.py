@@ -101,6 +101,8 @@ card_units = {
     ],
     "card-authorizer": [
         "ops/ztatement-card-authorizer.service",
+        "ops/ztatement-card-authorizer.socket",
+        "ops/ztatement-card-front.conf",
         "ops/ztatement-card-signer.socket",
         "ops/ztatement-card-signer@.service",
         "ops/ztatement-card-current.service",

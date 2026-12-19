@@ -1,12 +1,12 @@
 """Host guard exceptions for one card authorizer run. Run as root by the authorizer's unit.
 
 The authorizer host keeps a guard table whose incoming and outgoing chains drop by default. The
-authorizer gets exactly these exceptions, and every other tailnet or private address stays blocked:
-- in: TCP to the authorizer's port from the two clients in `peers` (zloop's host, Rakazo's host);
-- out: TCP from the authorizer and the status relay to the source relay's host and port;
-- out: TCP 443 from the authorizer to the address of the Rakazo webhook host.
-Each rule carries TAG, so close() removes only these rules. The receiver's ingress checks a baseline
-of the incoming chain before it opens, so the unit starts after that ingress and stops with it.
+authorizer has no network listener: clients reach it through the receiver's MCP front, over a local
+socket. So it needs no inbound exception, and the incoming chain the receiver's ingress checks is left
+alone. It gets exactly these outbound exceptions, and every other tailnet or private address stays blocked:
+- TCP from the authorizer and the status relay to the source relay's host and port;
+- TCP 443 from the authorizer to the address of the Rakazo webhook host.
+Each rule carries TAG, so close() removes only these rules.
 """
 
 import ipaddress
@@ -44,32 +44,19 @@ def plan(auth, guard, uid=uid):
     table, interface, webhook = guard["table"], guard["interface"], guard["webhook"]
     assert re.fullmatch(r"inet [a-z][a-z_]{0,31}", table), "guard table"
     assert interface in ("tailscale0", "lab0"), "guard interface"
-    receiver, port, relay, peers = (
-        auth["bind"],
-        auth["port"],
-        auth["relay"],
-        auth["peers"],
-    )
-    assert set(peers) == {"zloop", "zozo"}, "peers"
-    clients = sorted(peers.values())
-    hosts = [receiver, *clients, relay["host"], webhook]
+    relay = auth["relay"]
+    hosts = [relay["host"], webhook]
     assert all(ipaddress.IPv4Address(h) in TAILNET for h in hosts), "tailnet addresses"
-    assert len({receiver, *clients}) == 3 and receiver not in (relay["host"], webhook)
-    assert all(type(p) is int and 0 < p < 65536 for p in (port, relay["port"]))
+    assert type(relay["port"]) is int and 0 < relay["port"] < 65536
     url = urlsplit(auth["webhook"]["url"])
     assert url.scheme == "https" and url.port in (None, 443), "webhook port"
-    rules = [
-        f'add rule {table} incoming iifname "{interface}" ip saddr {peer} ip daddr {receiver} '
-        f'tcp dport {port} ct state new accept comment "{TAG}"'
-        for peer in clients
-    ]
     allowed = (
         ("ztatement-authorizer", relay["host"], relay["port"]),
         ("ztatement-relay", relay["host"], relay["port"]),
         ("ztatement-authorizer", webhook, 443),
     )
     # Inserted ahead of the chain's private-address drop.
-    rules += [
+    rules = [
         f'insert rule {table} outgoing oifname "{interface}" meta skuid {uid(user)} ip daddr {host} '
         f'tcp dport {dport} ct state new accept comment "{TAG}"'
         for user, host, dport in allowed
@@ -108,10 +95,6 @@ def open_rules(auth, guard, uid=uid, resolve=resolve):
     # The webhook name must reach the one address opened for it.
     assert resolve(host) == {guard["webhook"]}, "webhook address"
     close(table)
-    # Nothing else may open the authorizer's port, such as the receiver ingress's own card rules.
-    assert f"tcp dport {auth['port']} " not in listing(table, "incoming"), (
-        "port already open"
-    )
     command("nft", "--check", "-f", "-", data=data)
     command("nft", "-f", "-", data=data)
     try:

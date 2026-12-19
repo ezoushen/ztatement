@@ -1,14 +1,14 @@
 # Authorizer interface for zloop
 
-This is the wire contract between the zloop gate and the card authorizer ([authorizer/](../ztatement/authorizer/)). zloop uses two tools, `open` and `decision`, and nothing else. How the approval itself comes about is in [card-authorization.md](card-authorization.md).
+This is the wire contract between the zloop gate and the card authorizer ([authorizer/](../ztatement/authorizer/)). zloop uses two tools, `open` and `decision`, and nothing else. It reaches them through the receiver's one MCP front ([central.py](../ztatement/mcp/central.py)), which forwards them to the authorizer over a local socket; the contract below is what the front serves. How the approval itself comes about is in [card-authorization.md](card-authorization.md).
 
 Status: proposal, not deployed. Real hosts, tokens and certificates still need the owner's separate approval. Section j maps the gaps listed by the zloop client (PR #38) to the rules below.
 
 ## a. Transport and endpoint
 
-- MCP over streamable HTTP, stateless, JSON responses (no SSE stream): `POST https://<host>:<port>/mcp`. POST is the only method; `GET` and `DELETE` return `405`.
+- MCP over streamable HTTP, stateless, JSON responses (no SSE stream): `POST https://<receiver name>/mcp`, the receiver's MCP endpoint. POST is the only method for the zloop role; `GET` and `DELETE` return `405`.
 - TLS is required. The certificate is checked against the system trust store or the CA file in the client configuration (section c). No proxy, no redirect.
-- **Host.** The service compares the `Host` header with its configured `host`, byte for byte. The client sends the authority exactly as written in its `url`. So both sides must be configured with the same authority. A URL without a port means a `Host` without a port: for `https://authorizer.example/mcp`, the service's `host` is `authorizer.example`, not `authorizer.example:443`. Writing an explicit port in both avoids the question.
+- **Host.** The front compares the `Host` header with its `hostname`, byte for byte, with `:<port>` added unless the port is 443. The client sends the authority exactly as written in its `url`. So for the receiver on 443, the `url` is `https://<receiver name>/mcp` with no port, and the `Host` carries none.
 - Any `Origin` header is refused.
 - **Protocol version.** The client sends `protocolVersion: "2025-06-18"` in `initialize`, and the header `MCP-Protocol-Version: 2025-06-18` on every later request. The service (MCP SDK 1.30.0) accepts 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25, and keeps accepting 2025-06-18 until this document says otherwise. An unknown version in `initialize` is answered with the service's own latest version. So the client checks that the result's `protocolVersion` is `2025-06-18`, and treats anything else as unavailable. An unsupported `MCP-Protocol-Version` header gets `400`.
 - **Headers.** `Content-Type: application/json`. `Accept` must include `application/json`; `application/json, text/event-stream` is also accepted. Then `Authorization` (section b) and `Host`.
@@ -21,9 +21,9 @@ Status: proposal, not deployed. Real hosts, tokens and certificates still need t
 ## b. Credential
 
 - One bearer token per role: `Authorization: Bearer <token>`, where the token is 64 lowercase hex characters (32 random bytes).
-- The server stores only `sha256(token)` in its configuration under `auth.zloop`. The zloop token reaches the zloop tools only; the ZoZo token reaches only `card` and `submit`. The two tokens must differ.
-- Optional: `peers.zloop` pins the client IP for the zloop token.
-- The owner issues and rotates tokens. Rotating means replacing `auth.zloop` and restarting the service. The token is never logged or returned.
+- The receiver's binding stores only `sha256(token)`, under `mcp.auth.<role>` for the zloop role, with `mcp.toolAccess.<role>` = `["open", "decision"]`. That token reaches the zloop tools only. Every token in the binding must differ.
+- `mcp.peers.<role>` pins the client IP for the zloop token. The front requires a peer for every role.
+- The owner issues and rotates tokens. Rotating means replacing the digest and restarting the receiver. The token is never logged or returned. The authorizer itself holds no token.
 
 ## c. Client configuration (outside the repository)
 
@@ -31,7 +31,7 @@ zloop reads `$XDG_CONFIG_HOME/zloop/authorizer.json`, mode 0600. As the XDG Base
 
 ```json
 {
-  "url": "https://authorizer.example:8443/mcp",
+  "url": "https://receiver.example/mcp",
   "token_file": "/home/me/.config/zloop/authorizer.token",
   "ca": "/home/me/.config/zloop/authorizer-ca.pem"
 }
@@ -174,7 +174,7 @@ A `consumed` result has the same five keys, with `"decision": "consumed"` and th
 | Tool error `invalid_arguments` | Missing, extra or badly typed argument, a field outside section d, or a tool outside the role. | Block; it is a client fault. Never resend the same arguments. |
 | Tool error `unknown_request` | The id is malformed, or this service has no such request (for example after its state was lost). | Mark the local record void and `open` a new request with the same fields on the next gate run. The old id can never be answered. |
 | Tool error `card_too_long` | `open` only: the card would exceed 500 UTF-16 units (section d). | Block for these fields; the same fields always fail. Shorten a field and open again. |
-| Tool error `unavailable` | The re-check at `decision` could not finish (source relay, signer or a timeout), or the server failed. It never approves. | Wait; retry later with the same id (`decision`) or the same fields (`open`). |
+| Tool error `unavailable` | The re-check at `decision` could not finish (source relay, signer or a timeout), the authorizer behind the front could not be reached, or the server failed. It never approves. | Wait; retry later with the same id (`decision`) or the same fields (`open`). |
 | Tool error `denied` | Another refusal, such as two calls racing for the same request. | Same as `unavailable`. |
 | HTTP `400`, `404`, `405`, `406`, `413`, `415` | A client or protocol fault: bad JSON, unsupported protocol version, wrong path or method, wrong `Accept` or `Content-Type`, body too large. | Treat as unavailable and report it; retrying unchanged will not help. |
 | HTTP `5xx`, any other status, a JSON-RPC `error` object, a malformed result, a timeout, a connection or TLS failure | The service could not answer. | Treat as unavailable; retry on a later gate run. |
@@ -219,7 +219,7 @@ Recommended client timeouts: `open` 15 s, `decision` 20 s.
 
 ## ZoZo role (for reference)
 
-The card bot holds the ZoZo token and has two tools:
+The card bot reaches these through the same front, with the token of Rakazo's existing server entry, whose role's `toolAccess` adds `card` and `submit`. Rakazo's per-bot `allowedTools` gives them to the card bot only. The two tools:
 
 - `card(request)` returns `{"request", "text"}` while the request is open.
 - `submit(request, card)` returns `{"state": "approved" | "rejected", "request"}`, or the error text `DENIED`.
