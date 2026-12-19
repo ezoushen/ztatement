@@ -1,10 +1,13 @@
 """Run one Python origin supervisor (start, then stop) against a fake host, for parity_test.go.
 
 usage: transcript.py space|card ROOT API PG SITE MANIFEST SECRET_HEX SALT_HEX NOW
+       transcript.py space-inline ROOT HOST SECRET_HEX SALT_HEX NOW
 
 ROOT is the fake host the Go test made: releases, approvals, account files, and bin/ with the
 fake docker and getent. The supervisors run unmodified; only their path constants, ownership,
-host identity, randomness and clock are replaced. Prints the chown calls as JSON.
+host identity, randomness and clock are replaced. space-inline runs the standing_origin.py of the
+inline-profile release under ROOT with its own constants (images, ids, host). Prints the chown
+calls as JSON.
 """
 
 import json
@@ -15,17 +18,30 @@ import stat
 import sys
 import types
 
-kind, ROOT, API, PG, SITE, MANIFEST, SECRET, SALT, NOW = sys.argv[1:]
+kind, ROOT = sys.argv[1:3]
+if kind == "space-inline":
+    HOST, SECRET, SALT, NOW = sys.argv[3:]
+else:
+    API, PG, SITE, MANIFEST, SECRET, SALT, NOW = sys.argv[3:]
+    HOST = "source-example"
 repo = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(repo))
 os.environ["PATH"] = ROOT + "/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
 
 import secrets  # noqa: E402
 import time  # noqa: E402
 
-from ops import site_console  # noqa: E402
+if kind == "space-inline":
+    # The release imports its console from its own ops directory, as under systemd.
+    sys.path.insert(0, ROOT + "/opt/ztatement/space-v1/" + "3" * 40 + "/ops")
+    import standing_origin as m  # noqa: E402
 
-site_console.SITE, site_console.MANIFEST, site_console.IMAGE = SITE, MANIFEST, API
+    UID = m.UID
+    script = "standing_origin.py"
+else:
+    sys.path.insert(0, str(repo))
+    from ops import site_console  # noqa: E402
+
+    site_console.SITE, site_console.MANIFEST, site_console.IMAGE = SITE, MANIFEST, API
 if kind == "space":
     from ops import standing_origin as m  # noqa: E402
 
@@ -33,7 +49,7 @@ if kind == "space":
     m.IMAGE, m.PG = API, PG
     m.root = pathlib.Path(ROOT + "/opt/ztatement/space-v1/" + "3" * 40)
     script = "standing_origin.py"
-else:
+elif kind == "card":
     from ops import card_supervisor as m  # noqa: E402
 
     UID = 59010
@@ -83,7 +99,7 @@ def chown(path, uid, gid, *, follow_symlinks=True):
 
 os.chown = chown
 os.geteuid = lambda: 0
-os.uname = lambda: types.SimpleNamespace(nodename="source-example.example")
+os.uname = lambda: types.SimpleNamespace(nodename=HOST + ".example")
 secrets.token_hex = lambda n: SECRET
 secrets.token_bytes = lambda n: bytes.fromhex(SALT)
 time.time = lambda: float(NOW)

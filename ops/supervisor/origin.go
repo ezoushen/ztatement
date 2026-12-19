@@ -103,10 +103,25 @@ func newSupervisor(h *Host, kind string) (*Supervisor, error) {
 	if err := manifest(release); err != nil {
 		return nil, err
 	}
-	if s.profile, err = profile(release, kind == "space"); err != nil {
+	if kind == "space" && s.origin.Inline != nil {
+		s.profile, err = inlineProfile(release, s.origin)
+		s.spec.UID, s.spec.GID = s.origin.providerIDs()
+	} else {
+		s.profile, err = profile(release, kind == "space")
+	}
+	if err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// providerImage is the image the provider runs in: the api image, or the image an inline-profile
+// release's console names (its standing_origin.py checks the api image but runs that one).
+func (s *Supervisor) providerImage(api string) string {
+	if s.origin.Inline != nil {
+		return s.origin.Inline.ProviderImage
+	}
+	return api
 }
 
 // preflight is main(), which both the start and the stop run: root, the named source host,
@@ -316,7 +331,7 @@ func (s *Supervisor) cycle(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	child, err := s.provider(lifetime, network, a.marker, image, connection, key)
+	child, err := s.provider(lifetime, network, a.marker, s.providerImage(image), connection, key)
 	if err != nil {
 		return err
 	}
@@ -592,18 +607,18 @@ func (s *Supervisor) ready(a *approvals) error {
 // handOver is the Space source unit's ExecStartPre: give the source's group the run directory
 // and socket, only while they still belong to the provider's ids.
 func (s *Supervisor) handOver() error {
-	return s.regroup(spaceOrigin.GID, s.origin.SourceGID)
+	return s.regroup(s.spec.GID, s.origin.SourceGID)
 }
 
 func (s *Supervisor) regroup(from, to int) error {
-	for _, p := range []string{spaceOrigin.Feed, spaceOrigin.Socket} {
+	for _, p := range []string{s.spec.Feed, s.spec.Socket} {
 		full := s.h.path(p)
 		st, err := os.Lstat(full)
 		if err != nil {
 			return fmt.Errorf("hand over: %w", err)
 		}
 		uid, gid, err := s.h.Owner(full)
-		if err == nil && st.Mode()&os.ModeSymlink == 0 && uid == spaceOrigin.UID && gid == from {
+		if err == nil && st.Mode()&os.ModeSymlink == 0 && uid == s.spec.UID && gid == from {
 			if err := s.h.Chown(full, -1, to); err != nil {
 				return fmt.Errorf("hand over: %w", err)
 			}
@@ -770,7 +785,7 @@ func (s *Supervisor) cleanupSpace(ctx context.Context) error {
 	}
 	if exists(feed) {
 		// The Space source unit's ExecStopPost: return the directory and socket to the provider's group.
-		if err := s.regroup(s.origin.SourceGID, spaceOrigin.GID); err != nil && exists(h.path(spec.Socket)) {
+		if err := s.regroup(s.origin.SourceGID, s.spec.GID); err != nil && exists(h.path(spec.Socket)) {
 			return err
 		}
 	}
