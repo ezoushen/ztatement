@@ -129,6 +129,9 @@ type fixture struct {
 	root  string
 	state string
 	kind  string
+	// The host name the fake host reports, and the provider ids its sockets belong to.
+	hostname string
+	ids      [2]int
 
 	mu     sync.Mutex
 	owners map[string][2]int
@@ -206,7 +209,11 @@ func newFixture(t *testing.T, kind string, follow bool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, root: root, state: filepath.Join(root, "state"), kind: kind, owners: map[string][2]int{}}
+	f := &fixture{t: t, root: root, state: filepath.Join(root, "state"), kind: kind, owners: map[string][2]int{},
+		hostname: "source-example.example", ids: [2]int{spaceOrigin.UID, spaceOrigin.GID}}
+	if kind == "card" {
+		f.ids = [2]int{cardOrigin.UID, cardOrigin.GID}
+	}
 	site := repoFile(t, "ops/site.json")
 	var p struct{ Space, Audience string }
 	if err := json.Unmarshal(site, &p); err != nil {
@@ -307,10 +314,6 @@ func (f *fixture) runs(name string) []call {
 // host is the Host for this fixture: root ownership by default, provider sockets owned by the
 // provider's ids, and every chown recorded.
 func (f *fixture) host(out io.Writer) *Host {
-	spec := spaceOrigin
-	if f.kind == "card" {
-		spec = cardOrigin
-	}
 	return &Host{
 		Root:   f.root,
 		Docker: f.path("/bin/docker"),
@@ -321,7 +324,7 @@ func (f *fixture) host(out io.Writer) *Host {
 			f.chowns = append(f.chowns, fmt.Sprintf("%s %d %d", rel, uid, gid))
 			old := f.owners[rel]
 			if _, ok := f.owners[rel]; !ok {
-				old = f.defaultOwner(p, spec)
+				old = f.defaultOwner(p)
 			}
 			if uid == -1 {
 				uid = old[0]
@@ -341,12 +344,12 @@ func (f *fixture) host(out io.Writer) *Host {
 			if o, ok := f.owners[strings.TrimPrefix(p, f.root)]; ok {
 				return o[0], o[1], nil
 			}
-			o := f.defaultOwner(p, spec)
+			o := f.defaultOwner(p)
 			return o[0], o[1], nil
 		},
 		Euid:     func() int { return 0 },
 		Random:   &repeat{data: append(append([]byte{}, secretBytes...), saltBytes...)},
-		Hostname: func() (string, error) { return "source-example.example", nil },
+		Hostname: func() (string, error) { return f.hostname, nil },
 		Getenv: func(k string) string {
 			return map[string]string{"PATH": "/usr/bin:/bin"}[k]
 		},
@@ -356,9 +359,9 @@ func (f *fixture) host(out io.Writer) *Host {
 	}
 }
 
-func (f *fixture) defaultOwner(p string, spec originSpec) [2]int {
+func (f *fixture) defaultOwner(p string) [2]int {
 	if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSocket != 0 {
-		return [2]int{spec.UID, spec.GID}
+		return f.ids
 	}
 	return [2]int{0, 0}
 }
