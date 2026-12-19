@@ -25,6 +25,7 @@ SUPERVISOR = [sys.executable, "-IB", "tests/ops/card_supervisor_test.py"]
 GUARD = [sys.executable, "-IB", "tests/ops/card_guard_test.py"]
 GUARD_NAMES = [sys.executable, "-IB", "tests/ops/receiver_guard_test.py"]
 STANDING = [sys.executable, "-IB", "tests/ops/standing_test.py"]
+PROVISION = [sys.executable, "-IB", "tests/ops/provision_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -464,6 +465,58 @@ MUTANTS = [
         "ops/stage.py",
         'names()["unit"]',
         '"receiver-guard"',
+        GUARD_NAMES,
+    ),
+    (
+        "provisioning refuses a config that holds more than the guard names file",
+        "ops/provision.py",
+        "        and os.listdir(config) == [GUARD_NAMES]\n",
+        "",
+        PROVISION,
+    ),
+    (
+        "provisioning refuses a guard names file that changed since it was read",
+        "ops/provision.py",
+        "        and names_file.read_bytes() == kept\n",
+        "",
+        PROVISION,
+    ),
+    (
+        "provisioning carries the guard names file over unchanged",
+        "ops/provision.py",
+        "        f.write(kept)\n",
+        '        f.write(b"{}")\n',
+        PROVISION,
+    ),
+    (
+        "the edge unit names the host's guard unit",
+        "ops/edge_stage.py",
+        '.replace("@GUARD@", unit)',
+        '.replace("@GUARD@", "receiver-guard")',
+        GUARD_NAMES,
+    ),
+    (
+        "the edge unit template must leave both guard references to the host",
+        "ops/edge_stage.py",
+        ' or template.count("@GUARD@") != 2',
+        "",
+        GUARD_NAMES,
+    ),
+    (
+        "the standing units check explicitly passed guard names",
+        "ops/standing_units.py",
+        "guard = names() if guard is None else check(guard)",
+        "guard = names() if guard is None else guard",
+        STANDING,
+    ),
+    (
+        "the guard unit check holds under python -O",
+        "ops/receiver_guard.py",
+        (
+            '    if not isinstance(unit, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", unit):\n'
+            '        raise ValueError("guard unit")\n'
+        ),
+        '    assert isinstance(unit, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", unit), "guard unit"\n',
         GUARD_NAMES,
     ),
 ]

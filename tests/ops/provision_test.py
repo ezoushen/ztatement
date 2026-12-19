@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ops.local_tls import check_local_tls, handshake
-from ops.provision import prepare
+from ops.provision import GUARD_NAMES, place, prepare, vacant
 from ztatement.source.source_relay import tls
 
 
@@ -59,5 +59,74 @@ def test(root):
     )
 
 
+def guard_names(root):
+    """Provisioning keeps a receiver guard's names file and still refuses an existing deployment."""
+    kept = json.dumps({"unit": "host-guard", "table": "inet host_guard"}).encode()
+
+    def candidate(name):
+        folder = root / name / "candidate"
+        folder.mkdir(parents=True)
+        (folder / "local.key").write_bytes(b"key")
+        return folder
+
+    def config(name, files):
+        folder = root / name / "config"
+        folder.mkdir(parents=True)
+        for file, data in files.items():
+            (folder / file).write_bytes(data)
+        return folder
+
+    def refused(enrolled, target, kept):
+        before = sorted(p.name for p in target.iterdir()) if target.is_dir() else None
+        try:
+            place(enrolled, target, kept)
+        except FileExistsError:
+            assert (enrolled / "local.key").exists() and not (
+                enrolled / GUARD_NAMES
+            ).exists()
+            if before is not None:
+                assert sorted(p.name for p in target.iterdir()) == before
+            return True
+        return False
+
+    # No names file: the config directory must be absent, as before.
+    enrolled, target = candidate("plain"), root / "plain" / "config"
+    assert vacant(target, None)
+    place(enrolled, target, None)
+    assert [p.name for p in target.iterdir()] == ["local.key"] and not enrolled.exists()
+    assert refused(candidate("plain-taken"), config("plain-taken", {}), None)
+    # The names file alone: the install keeps it, next to the new identity.
+    enrolled, target = candidate("named"), config("named", {GUARD_NAMES: kept})
+    assert vacant(target, kept)
+    place(enrolled, target, kept)
+    assert sorted(p.name for p in target.iterdir()) == sorted(
+        [GUARD_NAMES, "local.key"]
+    )
+    assert (target / GUARD_NAMES).read_bytes() == kept
+    assert sorted(p.name for p in (root / "named").iterdir()) == ["config"]
+    # Anything more, a changed file or a link is an existing deployment or a swap: refused.
+    assert refused(
+        candidate("deployed"),
+        config("deployed", {GUARD_NAMES: kept, "binding.json": b"{}"}),
+        kept,
+    )
+    assert refused(candidate("changed"), config("changed", {GUARD_NAMES: b"{}"}), kept)
+    linked = config("linked", {})
+    (linked / GUARD_NAMES).symlink_to(
+        config("linked-target", {GUARD_NAMES: kept}) / GUARD_NAMES
+    )
+    assert refused(candidate("linked"), linked, kept)
+    alias = root / "alias" / "config"
+    alias.parent.mkdir()
+    alias.symlink_to(config("alias-target", {GUARD_NAMES: kept}))
+    assert refused(candidate("alias"), alias, kept)
+    assert refused(candidate("absent"), root / "absent" / "config", kept)
+    print(
+        "PASS provisioning keeps the receiver guard's names file and refuses any other existing config"
+    )
+
+
 with TemporaryDirectory() as d:
     test(Path(d))
+with TemporaryDirectory() as d:
+    guard_names(Path(d))

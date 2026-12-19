@@ -97,7 +97,9 @@ class Host:
             case ("nft", "-f", "-"):
                 for line in data.splitlines():
                     if line.startswith("delete"):
-                        handle = int(line.split()[-1])
+                        prefix = f"delete rule {self.guard['table']} incoming handle "
+                        assert line.startswith(prefix), line
+                        handle = int(line.removeprefix(prefix))
                         self.rules = [(h, r) for h, r in self.rules if h != handle]
                     else:
                         prefix = f"add rule {self.guard['table']} incoming "

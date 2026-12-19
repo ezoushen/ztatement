@@ -13,6 +13,24 @@ def get(*args):
     return subprocess.check_output(args, text=True, timeout=12).strip()
 
 
+def render(template, revision, guard):
+    """The edge unit for this release, ordered after and requiring the host's guard unit.
+
+    guard: the receiver guard's names (receiver_guard.names()), checked again here.
+    """
+    try:
+        from receiver_guard import check
+    except ImportError:  # imported as ops.<module>
+        from ops.receiver_guard import check
+
+    unit = check(guard)["unit"]
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("revision")
+    if template.count("@REVISION@") != 1 or template.count("@GUARD@") != 2:
+        raise ValueError("edge unit template")
+    return template.replace("@REVISION@", revision).replace("@GUARD@", unit)
+
+
 def stage(revision, binary, template, expected, network):
     assert not sys.flags.optimize and os.geteuid() == 0
     assert (
@@ -27,11 +45,11 @@ def stage(revision, binary, template, expected, network):
     except ImportError:  # imported as ops.<module>
         from ops.receiver_guard import names
 
-    guard = names()["unit"]
-    assert re.fullmatch("[a-f0-9]{40}", revision) and template.count("@REVISION@") == 1
+    guard = names()
+    rendered = render(template, revision, guard)
     assert hashlib.sha256(binary).hexdigest() == expected
     assert get("tailscale", "get", "shields-up") == "true"
-    assert get("systemctl", "is-active", guard) == "active"
+    assert get("systemctl", "is-active", guard["unit"]) == "active"
     assert not os.path.lexists("/etc/ztatement-space/binding.json")
     node = json.loads(get("tailscale", "status", "--json", "--peers=false"))
     tailnet = node["CurrentTailnet"]["StableID"]
@@ -75,7 +93,7 @@ def stage(revision, binary, template, expected, network):
 
     put(release / "edge", binary, 0o555)
     put(config / "node.json", json.dumps({"Tailnet": tailnet}).encode(), 0o644)
-    put(unit, template.replace("@REVISION@", revision).encode(), 0o644)
+    put(unit, rendered.encode(), 0o644)
     get("systemctl", "daemon-reload")
     for action in ("check", "enroll", "serve"):
         name = f"ztatement-edge@{action}.service"
@@ -93,7 +111,7 @@ def stage(revision, binary, template, expected, network):
     )
     assert not any(Path("/var/lib/ztatement-edge").iterdir())
     assert get("tailscale", "get", "shields-up") == "true"
-    assert get("systemctl", "is-active", guard) == "active"
+    assert get("systemctl", "is-active", guard["unit"]) == "active"
     print(
         "PASS receiver edge",
         revision,

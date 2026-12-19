@@ -71,6 +71,50 @@ def prepare(folder, role, addr):
     return result
 
 
+GUARD_NAMES = "receiver-guard.json"
+
+
+def vacant(config, kept):
+    """config is free for a new install: absent, or, when the receiver guard's names file was read
+    (kept: its bytes), a plain directory that holds only that file, unchanged."""
+    if kept is None:
+        return not os.path.lexists(config)
+    names_file = config / GUARD_NAMES
+    return (
+        not config.is_symlink()
+        and config.is_dir()
+        and os.listdir(config) == [GUARD_NAMES]
+        and not names_file.is_symlink()
+        and names_file.is_file()
+        and names_file.read_bytes() == kept
+    )
+
+
+def place(enrolled, config, kept):
+    """Move the enrolled directory to config, carrying over the guard's names file.
+
+    Anything else already at config is an existing deployment and is refused."""
+    if not vacant(config, kept):
+        raise FileExistsError(config)
+    if kept is None:
+        enrolled.rename(config)
+        return
+    with (enrolled / GUARD_NAMES).open("xb") as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(kept)
+        f.flush()
+        os.fsync(f.fileno())
+    previous = enrolled.with_name(enrolled.name + ".previous")
+    config.rename(previous)
+    try:
+        enrolled.rename(config)
+    except BaseException:
+        previous.rename(config)
+        raise
+    (previous / GUARD_NAMES).unlink()
+    previous.rmdir()
+
+
 def install(role, revision, manifest):
     assert sys.flags.optimize == 0 and os.geteuid() == 0
     assert re.fullmatch("[a-f0-9]{40}", revision) and role in ("source", "receiver")
@@ -92,23 +136,27 @@ def install(role, revision, manifest):
     profile = json.loads((folder / "ops/site.json").read_bytes())
     assert state["Self"]["DNSName"].split(".")[0] == profile[role + "Host"]
     addr = command("tailscale", "ip", "-4")
-    if role == "receiver":
-        try:
-            from receiver_guard import names
-        except ImportError:  # imported as ops.<module>
-            from ops.receiver_guard import names
-
-        command("systemctl", "is-active", "--quiet", names()["unit"])
-    sys.path.insert(0, str(folder / "vendor"))
     unit = Path("/etc/systemd/system/ztatement-space.service")
     config = Path("/etc/ztatement-space")
+    kept = None
+    if role == "receiver":
+        try:
+            from receiver_guard import PATH, names
+        except ImportError:  # imported as ops.<module>
+            from ops.receiver_guard import PATH, names
+
+        command("systemctl", "is-active", "--quiet", names()["unit"])
+        assert PATH == config / GUARD_NAMES
+        if PATH.is_file():
+            kept = PATH.read_bytes()
+    sys.path.insert(0, str(folder / "vendor"))
     for path in (
         unit,
-        config,
         Path("/var/lib/ztatement-space"),
         Path("/var/lib/private/ztatement-space"),
     ):
         assert not os.path.lexists(path) and path.parent.resolve() == path.parent
+    assert vacant(config, kept) and config.parent.resolve() == config.parent
     assert (
         command("systemctl", "show", "-p", "LoadState", "--value", unit.name)
         == "not-found"
@@ -124,8 +172,7 @@ def install(role, revision, manifest):
             os.fsync(dest.fileno())
             os.fchmod(dest.fileno(), 0o644)
         try:
-            assert not os.path.lexists(config)
-            enrolled.rename(config)
+            place(enrolled, config, kept)
         except BaseException:
             if unit.read_bytes() == Path(unit.name).read_bytes():
                 unit.unlink()

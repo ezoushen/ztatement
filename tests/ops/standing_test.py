@@ -96,8 +96,18 @@ default = units(
     guard={"unit": "receiver-guard", "table": "inet receiver_guard"},
 )
 assert "Requires=receiver-guard.service" in default[WATCHER + ".d/standing.conf"]
+for bad in (
+    {"unit": "host-guard\nExecStartPre=/bin/sh", "table": "inet host_guard"},
+    {"unit": "host-guard.service", "table": "inet host_guard"},
+    {"unit": "host-guard"},
+):
+    try:
+        units("receiver", "a" * 40, guard=bad)
+    except ValueError:
+        continue
+    raise AssertionError(bad)
 print(
-    "PASS the receiver's standing units name the host's guard unit; the default is unchanged"
+    "PASS the receiver's standing units name the host's checked guard unit; the default is unchanged"
 )
 
 # The site's supplemental decision must refer to the current group grant.
