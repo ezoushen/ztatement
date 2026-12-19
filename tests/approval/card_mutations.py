@@ -346,7 +346,19 @@ MUTANTS = [
     (
         "verify_observation stays with the front's own server",
         "ztatement/mcp/central.py",
+        "        if allow_verify and name == VERIFY:\n",
+        "        if False:\n",
+    ),
+    (
+        "verify_observation reaches the front's own server only for a role that holds it",
+        "ztatement/mcp/central.py",
+        "        if allow_verify and name == VERIFY:\n",
         "        if name == VERIFY:\n",
+    ),
+    (
+        "the front refuses a name outside the role's card pair itself",
+        "ztatement/mcp/central.py",
+        "        if name not in pair:\n",
         "        if False:\n",
     ),
     (
