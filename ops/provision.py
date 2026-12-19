@@ -93,7 +93,12 @@ def install(role, revision, manifest):
     assert state["Self"]["DNSName"].split(".")[0] == profile[role + "Host"]
     addr = command("tailscale", "ip", "-4")
     if role == "receiver":
-        command("systemctl", "is-active", "--quiet", "receiver-guard")
+        try:
+            from receiver_guard import names
+        except ImportError:  # imported as ops.<module>
+            from ops.receiver_guard import names
+
+        command("systemctl", "is-active", "--quiet", names()["unit"])
     sys.path.insert(0, str(folder / "vendor"))
     unit = Path("/etc/systemd/system/ztatement-space.service")
     config = Path("/etc/ztatement-space")

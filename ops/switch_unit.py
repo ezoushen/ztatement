@@ -33,8 +33,13 @@ def switch(role, previous, selected):
                 == expected
             )
         if role == "receiver":
+            try:
+                from receiver_guard import names
+            except ImportError:  # imported as ops.<module>
+                from ops.receiver_guard import names
+
             subprocess.run(
-                ["systemctl", "is-active", "--quiet", "receiver-guard"], check=True
+                ["systemctl", "is-active", "--quiet", names()["unit"]], check=True
             )
 
     def verified(revision, manifest):

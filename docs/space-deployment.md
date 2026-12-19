@@ -8,7 +8,7 @@ Use the [receiver configuration](receiver.md) as the protocol reference.
 
 ## Keep site details private
 
-The example uses port 8443 for verification and 8445 for signed deliveries. The Linux adapter assumes a dedicated receiver guard and a separate service identity for the source. Review the example units, listener checks and client settings together before building. An existing installation may use different values.
+The example uses port 8443 for verification and 8445 for signed deliveries. The Linux adapter assumes a dedicated receiver guard and a separate service identity for the source. By default the guard is the `receiver-guard` unit loading table `inet receiver_guard`. A host whose guard uses other names states them in `/etc/ztatement-space/receiver-guard.json`, for example `{"unit": "host-guard", "table": "inet host_guard"}`. Staging, the ingress, the unit switch, provisioning and the standing units then check that unit and that table; [the reader](../ops/receiver_guard.py) refuses any other shape. Review the example units, listener checks and client settings together before building. An existing installation may use different values.
 
 Keep the real host inventory, addresses, account IDs, service bindings and generated keys outside the checkout. Only synthetic values belong in the tracked profile and test fixtures. Before publishing, check the staged changes and the full history that will be pushed. Ignoring a file only affects untracked copies.
 

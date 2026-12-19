@@ -22,10 +22,16 @@ def stage(revision, binary, template, expected, network):
         ]
         and os.uname().machine == "x86_64"
     )
+    try:
+        from receiver_guard import names
+    except ImportError:  # imported as ops.<module>
+        from ops.receiver_guard import names
+
+    guard = names()["unit"]
     assert re.fullmatch("[a-f0-9]{40}", revision) and template.count("@REVISION@") == 1
     assert hashlib.sha256(binary).hexdigest() == expected
     assert get("tailscale", "get", "shields-up") == "true"
-    assert get("systemctl", "is-active", "receiver-guard") == "active"
+    assert get("systemctl", "is-active", guard) == "active"
     assert not os.path.lexists("/etc/ztatement-space/binding.json")
     node = json.loads(get("tailscale", "status", "--json", "--peers=false"))
     tailnet = node["CurrentTailnet"]["StableID"]
@@ -87,7 +93,7 @@ def stage(revision, binary, template, expected, network):
     )
     assert not any(Path("/var/lib/ztatement-edge").iterdir())
     assert get("tailscale", "get", "shields-up") == "true"
-    assert get("systemctl", "is-active", "receiver-guard") == "active"
+    assert get("systemctl", "is-active", guard) == "active"
     print(
         "PASS receiver edge",
         revision,

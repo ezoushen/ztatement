@@ -32,10 +32,15 @@ def stage(role, revision, wanted, data):
         )
         assert state["Self"]["DNSName"].split(".")[0] == profile["sourceHost"]
     else:
+        try:
+            from receiver_guard import names
+        except ImportError:  # imported as ops.<module>
+            from ops.receiver_guard import names
+
         assert os.uname().nodename.split(".")[0] == profile["receiverHost"]
         assert (
             subprocess.run(
-                ["systemctl", "is-active", "--quiet", "receiver-guard"], check=False
+                ["systemctl", "is-active", "--quiet", names()["unit"]], check=False
             ).returncode
             == 0
         )

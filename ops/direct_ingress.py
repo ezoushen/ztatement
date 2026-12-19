@@ -9,7 +9,6 @@ import sys
 from ipaddress import IPv4Address, ip_network
 from pathlib import Path
 
-TABLE = "inet receiver_guard"
 TAG = "ztatement_space_v1"
 CARD_PORT = 8447
 
@@ -23,7 +22,14 @@ def digest(data):
 
 
 def rules(
-    receiver, project, source, interface="tailscale0", *, shared=False, card=False
+    receiver,
+    project,
+    source,
+    interface="tailscale0",
+    *,
+    shared=False,
+    card=False,
+    table="inet receiver_guard",
 ):
     hosts = (receiver, project, source)
     assert len(set(hosts)) == 3
@@ -38,43 +44,43 @@ def rules(
         # The card authorizer: zloop on the project host, Rakazo's MCP client on the source host.
         routes += ((project, CARD_PORT), (source, CARD_PORT))
     return "".join(
-        f'add rule {TABLE} incoming iifname "{interface}" ip saddr {peer} ip daddr {receiver} tcp dport {port} ct state new accept comment "{TAG}"\n'
+        f'add rule {table} incoming iifname "{interface}" ip saddr {peer} ip daddr {receiver} tcp dport {port} ct state new accept comment "{TAG}"\n'
         for peer, port in routes
     )
 
 
-def installed():
-    listing = command(
-        "nft", "-a", "list", "chain", "inet", "receiver_guard", "incoming"
-    )
+def installed(table):
+    listing = command("nft", "-a", "list", "chain", *table.split(), "incoming")
     return re.findall(rf'comment "{TAG}"\s+# handle (\d+)', listing)
 
 
-def close():
+def close(table):
     try:
         command("tailscale", "set", "--shields-up=true")
         assert command("tailscale", "get", "shields-up") == "true"
     finally:
-        handles = installed()
+        handles = installed(table)
         command(
             "nft",
             "-f",
             "-",
             data="".join(
-                f"delete rule {TABLE} incoming handle {handle}\n" for handle in handles
+                f"delete rule {table} incoming handle {handle}\n" for handle in handles
             ),
         )
-    assert not installed()
+    assert not installed(table)
 
 
-def open_ports(config):
-    assert not installed()
+def open_ports(config, guard):
+    """guard: the receiver guard's unit and table (receiver_guard.names())."""
+    table = guard["table"]
+    assert not installed(table)
     assert command("tailscale", "get", "shields-up") == "true"
     assert command("tailscale", "get", "ssh") == "false"
     assert command("tailscale", "get", "webclient") == "false"
     assert json.loads(command("tailscale", "serve", "status", "--json")) == {}
-    assert command("systemctl", "is-active", "receiver-guard") == "active"
-    baseline = command("nft", "list", "chain", "inet", "receiver_guard", "incoming")
+    assert command("systemctl", "is-active", guard["unit"]) == "active"
+    baseline = command("nft", "list", "chain", *table.split(), "incoming")
     assert "policy drop;" in baseline and digest(baseline) == config["baseline"]
     state = json.loads(command("tailscale", "status", "--json"))
     receiver, project, source = config["hosts"]
@@ -89,17 +95,17 @@ def open_ports(config):
     assert "delivery" not in config or shared
     card = config.get("card", False)
     assert type(card) is bool
-    data = rules(receiver, project, source, shared=shared, card=card)
+    data = rules(receiver, project, source, shared=shared, card=card, table=table)
     count = data.count("\n")
     command("nft", "--check", "-f", "-", data=data)
     command("nft", "-f", "-", data=data)
     try:
-        assert len(installed()) == count
+        assert len(installed(table)) == count
         command("tailscale", "set", "--shields-up=false")
         assert command("tailscale", "get", "shields-up") == "false"
-        assert len(installed()) == count
+        assert len(installed(table)) == count
     except BaseException:
-        close()
+        close(table)
         raise
 
 
@@ -113,9 +119,13 @@ if __name__ == "__main__":
         ]
     ):
         sys.exit(1)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from receiver_guard import names
+
+    guard = names()
     if sys.argv[1:] == ["close"]:
-        close()
+        close(guard["table"])
     elif sys.argv[1:] == ["open"]:
-        open_ports(json.load(sys.stdin))
+        open_ports(json.load(sys.stdin), guard)
     else:
         sys.exit(1)

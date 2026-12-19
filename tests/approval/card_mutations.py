@@ -23,6 +23,8 @@ CONSOLE = [sys.executable, "-IB", "tests/ops/site_console_test.py"]
 DECISION = ["node", "tests/ops/site_decision_test.mjs"]
 SUPERVISOR = [sys.executable, "-IB", "tests/ops/card_supervisor_test.py"]
 GUARD = [sys.executable, "-IB", "tests/ops/card_guard_test.py"]
+GUARD_NAMES = [sys.executable, "-IB", "tests/ops/receiver_guard_test.py"]
+STANDING = [sys.executable, "-IB", "tests/ops/standing_test.py"]
 MUTANTS = [
     (
         "card binding (replyTo and parentDigest)",
@@ -421,6 +423,48 @@ MUTANTS = [
         '        "--entrypoint=node",\n',
         '        "--entrypoint=node",\n        "--env=READER_URL=" + connection,\n',
         SUPERVISOR,
+    ),
+    (
+        "the ingress uses the host's guard table, not a fixed one",
+        "ops/direct_ingress.py",
+        '    table = guard["table"]\n',
+        '    table = "inet receiver_guard"\n',
+        INGRESS,
+    ),
+    (
+        "the ingress requires the host's guard unit to be active",
+        "ops/direct_ingress.py",
+        'assert command("systemctl", "is-active", guard["unit"]) == "active"',
+        "assert True",
+        INGRESS,
+    ),
+    (
+        "a host's guard names file overrides the defaults",
+        "ops/receiver_guard.py",
+        "if not path.exists() and not path.is_symlink():",
+        "if True:",
+        GUARD_NAMES,
+    ),
+    (
+        "the guard table must be one inet table name",
+        "ops/receiver_guard.py",
+        'r"inet [a-z][a-z0-9_]{0,31}"',
+        'r".+"',
+        GUARD_NAMES,
+    ),
+    (
+        "the standing units bind the host's guard unit",
+        "ops/standing_units.py",
+        'unit = guard["unit"] + ".service"',
+        'unit = "receiver-guard.service"',
+        STANDING,
+    ),
+    (
+        "receiver staging checks the host's guard unit",
+        "ops/stage.py",
+        'names()["unit"]',
+        '"receiver-guard"',
+        GUARD_NAMES,
     ),
 ]
 

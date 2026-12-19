@@ -84,6 +84,21 @@ for role, leader, dependent in [
 print(
     "PASS standing scope, expiry, owner, mismatched review, reader ownership and paired service lifecycle"
 )
+renamed = units(
+    "receiver", "a" * 40, guard={"unit": "host-guard", "table": "inet host_guard"}
+)
+assert "Requires=host-guard.service" in renamed[WATCHER + ".d/standing.conf"]
+assert f"BindsTo={WATCHER} host-guard.service" in renamed[INGRESS]
+assert not any("receiver-guard" in text for text in renamed.values())
+default = units(
+    "receiver",
+    "a" * 40,
+    guard={"unit": "receiver-guard", "table": "inet receiver_guard"},
+)
+assert "Requires=receiver-guard.service" in default[WATCHER + ".d/standing.conf"]
+print(
+    "PASS the receiver's standing units name the host's guard unit; the default is unchanged"
+)
 
 # The site's supplemental decision must refer to the current group grant.
 
