@@ -11,7 +11,7 @@
 | [Source](../ztatement/source/) | Read and validate committed messages and provide the authenticated relay. |
 | [Approval](../ztatement/approval/) | Run the separate one-time statement and owner review flow. Both protocols use [shared signing primitives](../ztatement/statements.py). |
 | [Rakazo adapter](../adapters/rakazo/) | Project source events and provide a digest feed. The [plugin](../plugin/) contains client instructions. |
-| [Operations](../ops/) | Package, stage and launch releases. [Client tools](../ops/clients/), [host checks](../ops/checks/) and the [Go edge](../ops/edge/) have separate directories. |
+| [Operations](../ops/) | Package, stage and launch releases. [Client tools](../ops/clients/), [host checks](../ops/checks/), the [Go edge](../ops/edge/) and the [Rakazo-host supervisor](../ops/supervisor/) ([design](supervisor.md)) have separate directories. |
 | [Tests](../tests/) | Exercise each module with [shared fixtures](../tests/support/), [end-to-end scenarios](../tests/e2e/) and [Rakazo probes](../tests/rakazo/). |
 
 Keep the package paths intact when staging a release. The [bundle allowlists](../ops/package.py) select different files for the source and receiver, and for the two [card bundles](card-authorization.md#packaging). The [staging manifest](../tests/fixtures/central-files.json) applies only to the earlier statement experiment.
@@ -41,7 +41,7 @@ Expect an exact match, rejections for changed inputs, expiry and restart coverag
 | Standing access | `tests/ops/standing_test.py`, `tests/ops/provision_test.py` |
 | Earlier statement flow | `tests/approval/source_test.py`, `tests/e2e/integration.py`, `tests/e2e/lab.py`, `tests/e2e/rehearsal.py` |
 
-Run the [local regression suite](../tests/check.sh) from the root with Node 24, Git and the Python environment above. It also checks that `docs/` contains only Markdown. Keep interactive assets in [visuals](../visuals/).
+Run the [local regression suite](../tests/check.sh) from the root with Node 24, Go 1.27, Git and the Python environment above. It also checks that `docs/` contains only Markdown. Keep interactive assets in [visuals](../visuals/).
 
 ```sh
 bash tests/check.sh

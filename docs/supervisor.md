@@ -1,0 +1,140 @@
+# Rakazo-host services under Docker Compose
+
+[Read path decision](rakazo-read-path.md) · [Example source adapter](space-origin.md) · [Card authorization](card-authorization.md) · [Operations and rollback](space-deployment.md)
+
+Status: implemented, not deployed. On 2026-12-20 the owner chose [option C](rakazo-read-path.md#decision) with Go binaries and one Compose command, and approved the image follow that record describes.
+
+One `docker compose up -d` starts the four Rakazo-host services in place of their systemd units. The two Python origin supervisors become one Go binary, [`ops/supervisor`](../ops/supervisor/). The providers, the canary and the two sources are unchanged release code.
+
+| Compose service | Replaces | Image | Runs as |
+| --- | --- | --- | --- |
+| `space-origin` | `ztatement-origin` ([`standing_origin.py`](../ops/standing_origin.py)) | supervisor: docker CLI and the Go binary | root with `CHOWN`, `DAC_OVERRIDE`, `FOWNER` only, no network |
+| `card-origin` | `ztatement-card-origin` ([`card_supervisor.py`](../ops/card_supervisor.py)) | supervisor | the same |
+| `space-source` | `ztatement-space` and its `standing.conf` | runner: CPython 3.12 and the launcher | the fixed Space source uid and gid |
+| `card-source` | `ztatement-card-source` | runner | the `ztatement-card-source` user |
+
+The providers still run where they ran: in a Rakazo api image, started by the supervisor with the same `docker run` arguments. The [Dockerfile](../ops/supervisor/Dockerfile) pins its base images by digest. [`compose.yaml`](../ops/supervisor/compose.yaml), [`example.env`](../ops/supervisor/example.env) and [`config.example.json`](../ops/supervisor/config.example.json) are the whole configuration. None of them holds a secret.
+
+## Two modes
+
+`/etc/ztatement-supervisor/config.json` (root, not group or other writable) replaces the digests the Python releases carry as edited constants. It names each origin's release and database image. The Space section also names the console digests that a direct approval was reviewed under, and the Space source's group.
+
+**Pinned** (`"follow": false`) is the default and behaves as the Python supervisors do. Each origin needs `api`, the reviewed api digest. A start refuses unless exactly one running `rakazo` api container runs that image, and the provider runs in it. An api rebuild stops the origin at its next restart, as today.
+
+The Python Space release uses its console image constant both as the reviewed api image and in the direct-approval digest. The configuration keeps the two apart: `review.image` stays the image a direct approval was reviewed under, while the provider runs in `api`, as the card provider already does.
+
+**Follow** (`"follow": true`, with a `canary`) removes the re-pin:
+
+1. The api image is the image of the one running `rakazo` api container whose health is `healthy`. No image is pulled: every `docker run` keeps `--pull=never`, and the image is already on the host. No container, more than one, an unhealthy one or an image that is not a `sha256:` digest refuses the start.
+2. Before the Space provider starts, the [canary](#the-canary) runs in that image under the fresh Space login. Only `match` lets the provider start.
+3. On any other result the Space origin cleans up, stays stopped and reports `canary did not match <image>` in its status and log. It does not retry that image. It checks the api image every 30 seconds and starts again once the image changes. Restarting the service retries the same image, for example after a new pin.
+4. The card origin in follow mode starts only if the Space canary passed on the same image: it reads the root-only marker `/run/ztatement-follow/verified`, which the Space supervisor deletes before each canary run and writes after a match. A card origin without a matching marker stays stopped with the reason `waiting for the Space canary` and tries again after 15 seconds.
+5. While running, each origin checks the api image every 30 seconds. A change stops it, and it starts again on the new image after its canary.
+
+Every other check is kept: approval and grant, direct record, host name and Docker endpoint, MANIFEST, account files, database checks, the fresh 24-hour login, the socket and approval checks before hand-over, and the approval check every 2 seconds. Each failure denies.
+
+The trust change is the one the [read path decision](rakazo-read-path.md#can-the-compose-deployment-absorb-the-re-pin) describes: "Rakazo runs the reviewed image" becomes "the provider runs the image Rakazo runs, and that image passes the canary".
+
+## The canary
+
+[`ops/canary.mjs`](../ops/canary.mjs) and [`adapters/rakazo/canary.mjs`](../adapters/rakazo/canary.mjs) run the existing reference match ([`reference_check.mjs`](../adapters/rakazo/reference_check.mjs)) in the candidate image. It reads through the image's own database client, row security and content decryption, under the Space grant and the login just created for the provider.
+
+- **The pin.** `canary` in the configuration holds `group`, `bot`, `messageId` and `textSha256`, the SHA-256 of the exact text of one nominated root message of the approved account. It holds no message text. The owner chooses the message.
+- **The container.** It runs with the provider's `docker run` restrictions: no capabilities, read-only, no new privileges, no log driver, the provider's user, and the approval directory read-only. It has no feed mount and is named `ztatement-standing-canary`.
+- **The result.** It reads `{"reader", "key", "pin"}` on stdin. Within 60 seconds it must print `match` and exit 0. A missing root, another digest, another bot or group, a decryption failure or a timeout all refuse.
+
+## Equivalence with the systemd units
+
+| Unit setting | Here |
+| --- | --- |
+| `ExecStartPre=sha256sum --quiet --check MANIFEST` | The supervisor checks the release MANIFEST at every start, and the launcher at every source start. A malformed line also fails. |
+| `main()`: root, source host name, no `DOCKER_HOST` or `DOCKER_CONTEXT`, a `unix://` context | `preflight`, before every start and every stop cleanup. The container shares the host's UTS namespace for the name. |
+| `ExecStart` / `ExecStopPost` (`start`, `stop`) | One start cycle, which always ends with the stop cleanup; `ztatement-supervisor stop space\|card` runs the cleanup alone. |
+| `Type=notify`, `READY=1` | The status file `/run/ztatement-supervisor/<kind>.json` and the Compose healthcheck `ztatement-supervisor health <kind>`, healthy only while `ready`. |
+| `Restart=always`, `RestartSec=15s` | The supervisor waits 15 seconds between starts; the container restarts if the binary exits. |
+| `RuntimeMaxSec=23h` | Each start ends after 23 hours, before the login's 24 hours. |
+| `TimeoutStartSec=120s` | The steps up to `ready` run under a 120-second deadline, and a start that took longer is never reported ready. |
+| `TimeoutStopSec=90s` | `stop_grace_period: 90s` for the stop cleanup. |
+| `standing.conf` `chown --from=59000:59001 :ztatement-space` and back | The supervisor gives the feed directory and socket to the Space source's group after `ready`, under the same ownership condition, and takes them back in the cleanup. |
+| `OpenFile=PATH:NAME:read-only` | `launch --open NAME=PATH`: opened as root before the change of user, passed as fds 3.. with `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID`. |
+| `DynamicUser=yes` | A fixed uid and gid (`SPACE_SOURCE_ID`), unused on the host. |
+| `User=`, `Group=` (card source) | Compose `user:`. |
+| `StateDirectory=`, `WorkingDirectory=`, `UMask=0077` | A bind mount and `STATE_DIRECTORY`; the launcher changes to the release and sets umask 077. |
+| `NoNewPrivileges=yes`, `CapabilityBoundingSet=` | `no-new-privileges`, `prctl(PR_SET_NO_NEW_PRIVS)`, `cap_drop: [ALL]`. The Space source keeps `SETUID` and `SETGID` only to change user; its permitted and effective sets are empty when Python starts. |
+| `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectKernelTunables`, `ProtectControlGroups` | A read-only container with only the named mounts, a private `/tmp`, and Docker's device, `/proc/sys` and cgroup defaults. Host `/run` is visible read-only, as under `ProtectSystem=strict`. |
+| `RestrictAddressFamilies=` | The launcher's seccomp filter on `socket(2)` returns `EAFNOSUPPORT` for other families, as systemd does. |
+| `LimitCORE=0` | `ulimits: core: 0`. |
+| `getent passwd 59000`, `getent group 59001` (and the card's ids) | The host's `/etc/passwd` and `/etc/group`, mounted read-only. |
+| `grp.getgrnam("ztatement-card-source")` | The host's `/etc/group`. |
+
+The Python supervisors' `docker run`, `docker exec ... psql`, `docker ps`, `docker inspect` and `docker stop` calls are kept exactly, in the same order.
+
+## Differences on purpose
+
+- `grant.json` and `binding.json` have sorted keys. The values are the same; the providers parse them as JSON. The provider's stdin keeps Python's key order.
+- Where Python would accept `true` or `1.0` for an integer (`validFrom`, `activatedAt`, `expiresAt`), the Go checks refuse.
+- Only the account files are read. A host with other name services (LDAP, SSSD) must keep the provider ids free there too.
+- The launcher's filter refuses system calls of other architectures (`EPERM`) instead of filtering them separately.
+- The sources' lifetime is not bound to the origins (`BindsTo=`, `Upholds=`). `depends_on` orders the first start only. While an origin restarts, its source keeps running, and every query to the absent or not yet handed-over socket fails, so nothing is signed without a provider. Docker's restart backoff (100 ms doubling to one minute) stands in for the sources' flat 15 seconds.
+- The supervisors run without network and without the other root capabilities.
+
+## Why the receiver host keeps systemd
+
+This change moves only the Rakazo-host units. The receiver, card authorizer, signer, certificate renewal, guard and ingress on the receiver host stay on systemd, unchanged, for these reasons:
+
+- **Per-connection activation.** The signer is started once per connection (`ztatement-card-signer.socket` and `ztatement-card-signer@.service` with the connection as stdin and stdout), so each key-holding process serves one request. Compose has no equivalent. Keeping that isolation would mean writing socket activation into the signer.
+- **Firewall state.** The guard and ingress units change and check the host's nftables chains, and `BindsTo=` ties the receiver to them. A container doing that needs `NET_ADMIN` in the host network namespace, which is a new capability.
+- **Nested containers.** Where the receiver host is itself an unprivileged container, Docker inside it needs nesting enabled from outside. That is a privilege change on the parent host.
+
+New receiver installations can still use the existing [Docker setup](docker.md).
+
+## Deployment
+
+### Steps 1 and 2: merge and build
+
+These steps change no host.
+
+1. Merge after review.
+2. From the merged revision:
+   - Build both images: `docker build --target supervisor -t ztatement-supervisor:REVISION ops/supervisor` and the same with `--target runner` and `ztatement-runner:REVISION`.
+   - Record their image IDs. The Dockerfile pins the base image digests.
+   - Build new `space-v1` and `card-v1` bundles with [`ops/package.py`](../ops/package.py). The Space bundle now carries the canary; follow mode needs it.
+
+### Host switch
+
+The host switch is a separate step:
+
+1. Stage both releases. Install `config.json`, `compose.yaml` and `.env` in `/etc/ztatement-supervisor`, owned by root. Start in pinned mode with the digests the units use now.
+2. Choose `SPACE_SOURCE_ID`, free on the host and outside 61184-65519, and set it as `space.sourceGid` too. Give it the Space source state: `chown -R ID:ID /var/lib/private/ztatement-space`.
+3. Stop and disable `ztatement-space`, `ztatement-origin`, `ztatement-card-source` and `ztatement-card-origin`. Their stop commands remove the logins, containers and run directories.
+4. Run `docker compose --project-directory /etc/ztatement-supervisor up -d`.
+5. Check both healthchecks, a positive `verify_observation`, the card relay, and that no other `ztatement` container or login remains.
+6. Watch one 23-hour restart.
+7. For follow mode, set `"follow": true`, remove both `api` fields, add the owner's `canary` pin, and restart the two origins.
+
+Rollback: run `docker compose down`, which runs each origin's stop cleanup, then `systemctl enable --now` the four units. DynamicUser takes the state directory back at its next start.
+
+## Resources
+
+The Go binary is a 3.5 MB static executable. It replaces one Python interpreter per origin. The supervisor image adds the docker CLI and the runner image adds CPython 3.12, both pinned. No resource limits are added: the units had none, and a limit could stop a provider that runs today. The units' current usage has not been measured on the host.
+
+## Open items
+
+- **The canary pin.** The owner nominates the message for follow mode.
+- **The Space source ids.** `SPACE_SOURCE_ID` is chosen at the switch.
+- **Host-specific releases.** An installation that runs edited releases (for example, constants edited in place to re-pin) moves to bundles built from the merged revision. The configuration takes over those values.
+- **x86-64 filter.** The x86-64 seccomp filter is checked only by the filter interpreter in the tests. On Linux arm64 the launcher was checked in a container: fds, user, umask, no-new-privileges, empty capability sets, and `EAFNOSUPPORT` for `AF_INET6`, netlink and packet sockets. Emulated x86-64 refuses to install the filter, and the launcher then refuses to start.
+
+## Tests
+
+`tests/check.sh` runs `go vet` and `go test` in `ops/supervisor`, and `node tests/rakazo/canary_test.mjs`.
+
+- **Parity.** [`parity_test.go`](../ops/supervisor/parity_test.go) runs the unmodified Python supervisors ([`testdata/transcript.py`](../ops/supervisor/testdata/transcript.py)) and the Go supervisor, each for one start and one stop, against the same fake host and fake docker (`testdata/fakedocker`). It compares every docker call with its arguments and stdin, the files handed to the provider and their modes, and every chown. It covers the Space origin, the Space origin with a direct record (so Python accepts the Go digests), and the card origin. It also compares the console digests with `site_console`.
+- **Follow and the canary.** [`follow_test.go`](../ops/supervisor/follow_test.go) covers:
+  - the running healthy image is used and nothing is pulled;
+  - no, two, unhealthy or untagged api containers refuse;
+  - a mismatch, a failed exit or no answer keeps the provider stopped, deletes the marker, reports the reason, cleans up, waits on the same image and starts on a new one;
+  - the card waits for the marker;
+  - an api change restarts a following origin but not a pinned one;
+  - approval changes before and after `ready` hand nothing over.
+- **Units.** [`units_test.go`](../ops/supervisor/units_test.go) covers configuration, approval, direct record, `load()`, MANIFEST, JSON, launcher flag and seccomp filter cases.
