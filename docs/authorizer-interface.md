@@ -21,7 +21,7 @@ Status: proposal, not deployed. Real hosts, tokens and certificates still need t
 ## b. Credential
 
 - One bearer token per role: `Authorization: Bearer <token>`, where the token is 64 lowercase hex characters (32 random bytes).
-- The receiver's binding stores only `sha256(token)`, under `mcp.auth.<role>` for the zloop role, with `mcp.toolAccess.<role>` = `["open", "decision"]`. That token reaches the zloop tools only. Every token in the binding must differ.
+- The receiver's binding stores only `sha256(token)`, under `mcp.auth.<role>` for the zloop role, with `mcp.toolAccess.<role>` = `["open", "decision"]` and a nonempty `mcp.sourceAccess.<role>` list of configured source IDs, which the receiver requires for every role although zloop reads no source. That token reaches the zloop tools only. Every token in the binding must differ.
 - `mcp.peers.<role>` pins the client IP for the zloop token. The front requires a peer for every role.
 - The owner issues and rotates tokens. Rotating means replacing the digest and restarting the receiver. The token is never logged or returned. The authorizer itself holds no token.
 

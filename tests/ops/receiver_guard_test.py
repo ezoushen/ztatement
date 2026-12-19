@@ -45,6 +45,11 @@ def main():
         assert receiver_guard.names(path) is not receiver_guard.DEFAULT
         path.write_text(json.dumps(HOST))
         assert receiver_guard.names(path) == HOST
+        assert receiver_guard.read(path) == (HOST, path.read_bytes())
+        assert receiver_guard.read(Path(tmp) / "absent.json") == (
+            receiver_guard.DEFAULT,
+            None,
+        )
         print(
             "PASS without a file the defaults; with one the host's own unit and table"
         )
@@ -58,6 +63,7 @@ def main():
             "table of another family": HOST | {"table": "ip host_guard"},
             "table with a command": HOST | {"table": "inet host_guard;flush"},
             "table with no name": HOST | {"table": "inet "},
+            "table with a digit": HOST | {"table": "inet host_guard2"},
             "a list": [HOST],
         }
         for label, value in cases.items():
@@ -128,7 +134,9 @@ def main():
     )
     for name in TOOLS:
         text = (root / "ops" / name).read_text()
-        assert re.search(r"from receiver_guard import (\w+, )*names\b", text), name
+        assert re.search(r"from receiver_guard import (\w+, )*(names|read)\b", text), (
+            name
+        )
         assert '"receiver-guard"' not in text and "receiver-guard.service" not in text
     print(
         "PASS every tool that checks the receiver guard reads its names from one place"

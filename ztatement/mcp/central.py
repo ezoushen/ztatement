@@ -188,8 +188,10 @@ class CardBackend:
 
     def __init__(self, path, side):
         self.path, self.side = path, side
-        # The authorizer's own wording when it cannot answer: zloop reads codes, the card bot DENIED.
+        # The authorizer's own wording when it cannot answer, and for a tool outside the role's pair:
+        # zloop reads codes, the card bot DENIED.
         self.failure = "unavailable" if side == "zloop" else "DENIED"
+        self.refusal = "invalid_arguments" if side == "zloop" else "DENIED"
 
     async def rpc(self, method, params):
         packet = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
@@ -222,17 +224,19 @@ class CardBackend:
         return types.CallToolResult.model_validate(result)
 
 
-def card_server(local, backend):
+def card_server(local, backend, allow_verify):
     """A role's tools: the local server's, then the authorizer's pair for the role's card side.
 
-    verify_observation goes to the local server, with its own checks. Every other name goes to the
-    backend role, which serves only its pair and answers anything else with its own refusal. If the
-    authorizer is down, its tools are not listed and calls to them fail as the authorizer's own
-    failures read: `unavailable` for zloop, DENIED for the card bot.
+    verify_observation goes to the local server, with its own checks, when the role holds it. The
+    role's pair goes to the backend role, which checks its own arguments. Any other name is refused
+    here as the backend role would refuse it (`invalid_arguments` for zloop, DENIED for the card bot),
+    whether or not the authorizer is up. If the authorizer is down, its tools are not listed and calls
+    to them fail as the authorizer's own failures read: `unavailable` for zloop, DENIED for the card bot.
     """
     server = Server("ztatement")
     listed = local.request_handlers[types.ListToolsRequest]
     called = local.request_handlers[types.CallToolRequest]
+    pair = CARD_SIDES[backend.side]
 
     @server.list_tools()
     async def tools():
@@ -245,10 +249,13 @@ def card_server(local, backend):
     # The backend checks its own arguments, so its refusal codes reach the client unchanged.
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
-        if name == VERIFY:
+        if allow_verify and name == VERIFY:
             params = types.CallToolRequestParams(name=name, arguments=arguments)
             request = types.CallToolRequest(method="tools/call", params=params)
             return (await called(request)).root
+        if name not in pair:
+            text = types.TextContent(type="text", text=backend.refusal)
+            return types.CallToolResult(isError=True, content=[text])
         try:
             return await backend.call(name, arguments)
         except Exception:  # noqa: BLE001 - no backend details at this boundary
@@ -378,12 +385,11 @@ def build(
     def role_app(role):
         if observations is None:
             return role_server(pins, role, folder, status)
-        local = server(
-            view(role), allow_verify=tool_access is None or VERIFY in tool_access[role]
-        )
+        allow_verify = tool_access is None or VERIFY in tool_access[role]
+        local = server(view(role), allow_verify=allow_verify)
         if sides.get(role) is None:
             return local
-        return card_server(local, CardBackend(card_backend, sides[role]))
+        return card_server(local, CardBackend(card_backend, sides[role]), allow_verify)
 
     # zloop's interface allows POST only: a GET would hold an idle event stream open.
     posts_only = {role for role, side in sides.items() if side == "zloop"}

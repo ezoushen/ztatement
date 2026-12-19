@@ -13,6 +13,33 @@ fi
 have() { command -v "$1" >/dev/null 2>&1; }
 section() { printf '\n== %s\n' "$1"; }
 missing() { echo "($1 not installed)"; }
+# The receiver guard's nft table: the host's names file if there is one (checked as
+# ops/receiver_guard.py checks it), else the default. Prints nothing for a file it refuses.
+guard_table() {
+    local names=${RECEIVER_GUARD_NAMES:-/etc/ztatement-space/receiver-guard.json}
+    if [[ ! -e $names && ! -L $names ]]; then
+        echo "inet receiver_guard"
+        return
+    fi
+    python3 -I -c '
+import json, re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit(1)
+guard = json.loads(path.read_bytes())
+if not (
+    isinstance(guard, dict)
+    and set(guard) == {"unit", "table"}
+    and isinstance(guard["unit"], str)
+    and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", guard["unit"])
+    and isinstance(guard["table"], str)
+    and re.fullmatch(r"inet [a-z][a-z_]{0,31}", guard["table"])
+):
+    sys.exit(1)
+print(guard["table"])
+' "$names" 2>/dev/null
+}
 
 section system
 uname -srm
@@ -74,7 +101,15 @@ if [[ $role == authorizer ]]; then
     [[ $found == yes ]] || echo "(no certificate in /etc/ztatement-space)"
 
     section "receiver guard (which tailnet peers may reach which ports)"
-    if have nft; then nft list chain inet receiver_guard incoming 2>&1; else missing nft; fi
+    table=$(guard_table)
+    if [[ -z $table ]]; then
+        echo "(receiver guard names file refused)"
+    elif have nft; then
+        # shellcheck disable=SC2086 # "inet <name>" is two nft arguments
+        nft list chain $table incoming 2>&1
+    else
+        missing nft
+    fi
 else
     section "Rakazo containers (only MCP_ALLOW_PRIVATE_ENDPOINT is printed)"
     if have docker; then

@@ -42,6 +42,7 @@ def plan(auth, guard, uid=uid):
     """The rules for one run, from the authorizer's config and the guard file."""
     assert set(guard) == {"table", "interface", "webhook"}, "guard keys"
     table, interface, webhook = guard["table"], guard["interface"], guard["webhook"]
+    # The same table name rule as ops/receiver_guard.py: letters and underscores only.
     assert re.fullmatch(r"inet [a-z][a-z_]{0,31}", table), "guard table"
     assert interface in ("tailscale0", "lab0"), "guard interface"
     relay = auth["relay"]

@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ops.local_tls import check_local_tls, handshake
 from ops.provision import GUARD_NAMES, place, prepare, vacant
+from ops.provision import guard_names as checked_names
 from ztatement.source.source_relay import tls
 
 
@@ -126,7 +127,39 @@ def guard_names(root):
     )
 
 
+def read_once(root):
+    """The names file is read once: the unit checked is the file's, and the bytes kept are the bytes
+    checked, even if the file changes while systemctl runs."""
+    first = {"unit": "host-guard", "table": "inet host_guard"}
+    kept = json.dumps(first).encode()
+    config = root / "config"
+    config.mkdir()
+    path = config / GUARD_NAMES
+    path.write_bytes(kept)
+    checked = []
+
+    def command(*args):
+        checked.append(args)
+        path.write_text(
+            json.dumps({"unit": "other-guard", "table": "inet other_guard"})
+        )
+
+    assert checked_names(command, path) == kept
+    assert checked == [("systemctl", "is-active", "--quiet", "host-guard")]
+    assert not vacant(config, kept)
+    checked.clear()
+    path.unlink()
+    assert checked_names(lambda *args: checked.append(args), path) is None
+    assert checked == [("systemctl", "is-active", "--quiet", "receiver-guard")]
+    print(
+        "PASS provisioning reads the guard names file once: the unit checked and the bytes kept agree, "
+        "and a later change is refused"
+    )
+
+
 with TemporaryDirectory() as d:
     test(Path(d))
+with TemporaryDirectory() as d:
+    read_once(Path(d))
 with TemporaryDirectory() as d:
     guard_names(Path(d))

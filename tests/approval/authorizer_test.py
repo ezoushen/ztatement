@@ -1118,6 +1118,7 @@ async def production(root):
                             response = await http.post(url, headers=headers)
                             assert response.status_code == 401
                         await wire(http, url, tokens["zloop"])
+                        await spoofed(http, url, tokens["zloop"])
                     async with (
                         client(url, tokens["zloop"], trust) as zloop,
                         client(url, tokens["rakazo"], trust) as zozo,
@@ -1152,6 +1153,14 @@ async def production(root):
                     assert result.isError and result.content[0].text == "unavailable"
                     result = await zozo.call_tool("card", {"request": "0" * 32})
                     assert result.isError and result.content[0].text == "DENIED"
+                    # A name outside the role's pair is refused at the front, not as unavailable.
+                    for name in ("card", "submit", "verify_observation"):
+                        result = await zloop.call_tool(name, {"request": "0" * 32})
+                        assert result.isError
+                        assert result.content[0].text == "invalid_arguments", name
+                    for name in ("open", "decision"):
+                        result = await zozo.call_tool(name, {"request": "0" * 32})
+                        assert result.isError and result.content[0].text == "DENIED"
     print(
         "PASS production chain: webhook over HTTPS, mTLS card lookup, ref-indexed live re-check, "
         "socket-activated account-only signer, verifier subprocess, error codes"
@@ -1161,6 +1170,31 @@ async def production(root):
         "authorizer over its socket, which refuses a missing or unknown role; without the authorizer "
         "only local tools remain"
     )
+
+
+async def spoofed(http, url, token):
+    """A client's own Ztatement-Role header does not pick the backend role: the token's role does."""
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-06-18",
+        "Ztatement-Role": "zozo",
+    }
+
+    async def rpc(number, method, params):
+        packet = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        response = await http.post(url, headers=headers, json=packet)
+        assert response.status_code == 200
+        return response.json()["result"]
+
+    listed = await rpc(1, "tools/list", {})
+    assert {t["name"] for t in listed["tools"]} == {"open", "decision"}
+    call = {"name": "decision", "arguments": {"request": "0" * 32, **REQUEST}}
+    assert (await rpc(2, "tools/call", call))["content"][0]["text"] == "unknown_request"
+    call = {"name": "card", "arguments": {"request": "0" * 32}}
+    assert (await rpc(3, "tools/call", call))["content"][0][
+        "text"
+    ] == "invalid_arguments"
 
 
 async def wire(http, url, token):
@@ -1254,6 +1288,7 @@ async def roles(zloop, zozo, world, hooks, secret):
     assert await call(zozo, "open", False, ttl=600, **fields) == "DENIED"
     assert await call(zozo, "decision", False, request=rid, **fields) == "DENIED"
     assert await call(zloop, "card", False, request=rid) == "invalid_arguments"
+    assert await call(zloop, "verify_observation", False) == "invalid_arguments"
     assert (
         await call(zloop, "submit", False, request=rid, card="x") == "invalid_arguments"
     )

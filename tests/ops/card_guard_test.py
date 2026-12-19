@@ -10,6 +10,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "ops"))
 import card_guard
+import receiver_guard
 import stage
 
 TABLE = "inet guard_x"
@@ -244,8 +245,43 @@ def unit():
         print("PASS card_guard.py refuses to run without root")
 
 
+# Table names both guards may meet on one host; the two rules must agree on every one.
+TABLES = {
+    "inet receiver_guard": True,
+    "inet host_guard": True,
+    "inet " + "g" * 32: True,
+    "inet guard2": False,
+    "inet g0_guard": False,
+    "inet " + "g" * 33: False,
+    "inet _guard": False,
+    "inet Guard": False,
+    "inet guard;flush": False,
+    "ip guard": False,
+}
+
+
+def tables():
+    for table, valid in TABLES.items():
+        card = not refused(
+            lambda table=table: card_guard.plan(
+                AUTH, GUARD | {"table": table}, uid=IDS.__getitem__
+            )
+        )
+        receiver = not refused(
+            lambda table=table: receiver_guard.check(
+                {"unit": "host-guard", "table": table}
+            )
+        )
+        assert card == receiver == valid, table
+    print(
+        f"PASS the card guard and the receiver guard accept the same {len(TABLES)} table names: "
+        "letters and underscores only"
+    )
+
+
 def main():
     plans()
+    tables()
     runs()
     unit()
 
