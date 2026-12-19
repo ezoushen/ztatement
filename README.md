@@ -96,7 +96,7 @@ The demo needs no configuration. Keep live bindings and credentials outside the 
 | Requests, replies and results | [Verification](docs/verification.md) |
 | Deployment and registration | [MCP server](docs/docker.md) · [Source](docs/source.md) · [Skills/MCP](docs/client.md) |
 | TLS, credentials and source permissions | [Receiver configuration](docs/receiver.md) |
-| Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) |
+| Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) · [Rakazo host under Compose](docs/supervisor.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |
 | Earlier one-time approval experiment | [Statement protocol](docs/statement.md) · [Source bridge](docs/bridge.md) |
 | Approval by Rakazo card reply (proposal, not deployed) | [Card authorization](docs/card-authorization.md) · [Interface for zloop](docs/authorizer-interface.md) |

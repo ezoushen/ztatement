@@ -1,0 +1,126 @@
+# The Rakazo-host side of ztatement: `docker compose up -d` starts all four services, which
+# replace the units ztatement-origin, ztatement-space, ztatement-card-origin and
+# ztatement-card-source. docs/supervisor.md maps every unit setting to what stands in for it here.
+# Install it with .env (from example.env) beside config.json in /etc/ztatement-supervisor. No secret
+# is in either file; keys, certificates and approvals stay where they are and are mounted read-only.
+name: ztatement
+
+x-supervisor: &supervisor
+  image: ${SUPERVISOR_IMAGE:?set SUPERVISOR_IMAGE in .env}
+  pull_policy: never
+  init: true # reaps what the docker CLI leaves
+  restart: always # Restart=always; the supervisor itself waits RestartSec=15s between starts
+  stop_grace_period: 90s # TimeoutStopSec=90s, for the stop cleanup
+  network_mode: none # it only talks to the Docker socket
+  uts: host # the source-host name check reads the host's name
+  read_only: true
+  tmpfs: [/tmp]
+  environment:
+    HOME: /tmp
+  cap_drop: [ALL]
+  # Root without the rest: chown and chmod of the run directories, and their removal once the
+  # provider's user owns them.
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+  security_opt: [no-new-privileges:true]
+  ulimits:
+    core: 0 # LimitCORE=0
+  healthcheck: &health
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 150s
+
+x-runner: &runner
+  image: ${RUNNER_IMAGE:?set RUNNER_IMAGE in .env}
+  pull_policy: never
+  init: true
+  restart: always
+  network_mode: host # as the units: the host's addresses and Tailscale name resolution
+  read_only: true # ProtectSystem=strict
+  tmpfs: [/tmp] # PrivateTmp=yes
+  cap_drop: [ALL] # CapabilityBoundingSet=
+  security_opt: [no-new-privileges:true] # NoNewPrivileges=yes
+  ulimits:
+    core: 0
+
+services:
+  # ztatement-origin: ops/standing_origin.py, with image follow and the canary when configured.
+  space-origin:
+    <<: *supervisor
+    command: [space]
+    healthcheck:
+      <<: *health
+      test: [CMD, /usr/local/bin/ztatement-supervisor, health, space]
+    volumes:
+      - /run:/run # the run directories, the provider socket and the Docker socket
+      - /etc/ztatement-supervisor:/etc/ztatement-supervisor:ro
+      - /etc/ztatement-space:/etc/ztatement-space:ro
+      - /var/lib/ztatement-site:/var/lib/ztatement-site:ro
+      - /opt/ztatement:/opt/ztatement:ro
+      - /etc/passwd:/host/etc/passwd:ro
+      - /etc/group:/host/etc/group:ro
+
+  # ztatement-card-origin: ops/card_supervisor.py.
+  card-origin:
+    <<: *supervisor
+    command: [card]
+    healthcheck:
+      <<: *health
+      test: [CMD, /usr/local/bin/ztatement-supervisor, health, card]
+    volumes:
+      - /run:/run
+      - /etc/ztatement-supervisor:/etc/ztatement-supervisor:ro
+      - /etc/ztatement-card:/etc/ztatement-card:ro
+      - /var/lib/ztatement-site:/var/lib/ztatement-site:ro
+      - /opt/ztatement:/opt/ztatement:ro
+      - /etc/passwd:/host/etc/passwd:ro
+      - /etc/group:/host/etc/group:ro
+
+  # ztatement-space with its standing.conf drop-in: ops/launch.py as the Space source. The
+  # launcher opens the OpenFile= files as root, then runs it as the fixed DynamicUser ids.
+  space-source:
+    <<: *runner
+    depends_on: [space-origin]
+    cap_add: [SETUID, SETGID] # dropped with the change of user, before Python starts
+    command:
+      - --release=/opt/ztatement/space-v1/${SPACE_REVISION:?set SPACE_REVISION in .env}
+      - --state=/var/lib/ztatement-space
+      - --open=binding.json=/etc/ztatement-space/binding.json
+      - --open=local.pem=/etc/ztatement-space/local.pem
+      - --open=local.key=/etc/ztatement-space/local.key
+      - --open=peer.pem=/etc/ztatement-space/peer.pem
+      - --open=observer.key=/etc/ztatement-space/observer.key
+      - --uid=${SPACE_SOURCE_ID:?set SPACE_SOURCE_ID in .env}
+      - --gid=${SPACE_SOURCE_ID}
+      - --families=inet,unix # RestrictAddressFamilies=AF_INET AF_UNIX
+      - --
+      - /usr/local/bin/python3
+      - -IB
+      - /opt/ztatement/space-v1/${SPACE_REVISION}/ops/launch.py
+    volumes:
+      - /etc/ztatement-space:/etc/ztatement-space:ro
+      - /opt/ztatement/space-v1:/opt/ztatement/space-v1:ro
+      - /var/lib/ztatement-space:/var/lib/ztatement-space # StateDirectory=ztatement-space
+      - /run:/run:ro # the provider socket; its directory is made again on every origin start
+
+  # ztatement-card-source: the card source behind the mTLS relay, as the ztatement-card-source user.
+  card-source:
+    <<: *runner
+    depends_on: [card-origin]
+    user: "${CARD_SOURCE_UID:?set CARD_SOURCE_UID in .env}:${CARD_SOURCE_GID:?set CARD_SOURCE_GID in .env}"
+    command:
+      - --release=/opt/ztatement/card-v1/${CARD_REVISION:?set CARD_REVISION in .env}
+      - --state=/var/lib/ztatement-card-source
+      - --families=inet,inet6,unix # RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+      - --
+      - /usr/local/bin/python3
+      - -IB
+      - /opt/ztatement/card-v1/${CARD_REVISION}/ops/card_launch.py
+      - relay
+      - source
+      - /etc/ztatement-card/source.json
+    volumes:
+      - /etc/ztatement-card:/etc/ztatement-card:ro
+      - /opt/ztatement/card-v1:/opt/ztatement/card-v1:ro
+      - /var/lib/ztatement-card-source:/var/lib/ztatement-card-source # StateDirectory=
+      - /run:/run:ro

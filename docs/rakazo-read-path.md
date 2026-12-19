@@ -30,7 +30,7 @@ The owner chose option C on 2026-12-20: keep the current services.
 
 - **Rakazo side.** Rakazo keeps only the ztatement MCP entry and one ztatement skill. Rakazo's code does not change: no feed (2a) and no native signing (2b).
 - **ztatement side.** The services stay on the owner's own hosts: the four units above on the Rakazo host, and the receiver, authorizer and signer on the receiver host.
-- **The owner's constraints for the ztatement services.** Minimal configuration, a minimal resource footprint, and Go binaries deployed with one Docker Compose command. The Go and Compose design is a separate step and is not part of this record.
+- **The owner's constraints for the ztatement services.** Minimal configuration, a minimal resource footprint, and Go binaries deployed with one Docker Compose command. The Go and Compose design is in [Rakazo-host services under Docker Compose](supervisor.md).
 
 Reasons:
 
@@ -68,7 +68,7 @@ What changes in trust: "Rakazo runs the reviewed image" becomes "the provider ru
 - **Lost:** a review step before each Rakazo upgrade. A semantic change that the canary and the shape checks miss would be read without review.
 - **Gained:** the provider's database client stays in step with the running schema.
 
-Until the owner approves this, re-pinning stays manual.
+The owner approved this on 2026-12-20, and [Rakazo-host services under Docker Compose](supervisor.md) implements it. Until that is deployed, re-pinning stays manual.
 
 ## Definition of done
 
@@ -189,7 +189,7 @@ No option meets "at most one MCP connection and one skill" with nothing else to 
 
 ### Cost per Rakazo upgrade
 
-For 2a, none once the feed is upstream, because it is a versioned interface. Until then it is one branch on the owner's build, with no database schema change. For 2b, the same once upstream. Until then its branch carries a migration in the most frequently changed file. For C, each api rebuild needs a manual re-pin, unless the owner approves the automatic follow described under [Decision](#decision).
+For 2a, none once the feed is upstream, because it is a versioned interface. Until then it is one branch on the owner's build, with no database schema change. For 2b, the same once upstream. Until then its branch carries a migration in the most frequently changed file. For C, each api rebuild needs a manual re-pin until the approved automatic follow described under [Decision](#decision) is deployed.
 
 ## Audit trail
 

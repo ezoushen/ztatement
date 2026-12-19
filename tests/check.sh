@@ -15,7 +15,10 @@ for test in tests/runtime/*_test.py tests/ops/*_test.py tests/approval/*_test.py
     .venv/bin/python -IB "$test"
 done
 for test in tests/rakazo/group_*_test.mjs tests/rakazo/card_origin_test.mjs tests/rakazo/provider_test.mjs tests/rakazo/provider_card_test.mjs \
-            tests/ops/*_test.mjs; do
+            tests/rakazo/canary_test.mjs tests/ops/*_test.mjs; do
     echo "$test"
     node "$test"
 done
+# The Rakazo-host supervisor, with its parity runs against the Python supervisors.
+echo ops/supervisor
+(cd ops/supervisor && go vet ./... && ZS_REQUIRE_PYTHON=1 go test -count=1 ./...)
