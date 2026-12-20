@@ -19,7 +19,7 @@ The providers still run where they ran: in a Rakazo api image, started by the su
 
 `/etc/ztatement-supervisor/config.json` (root, not group or other writable) replaces the digests the Python releases carry as edited constants. It names each origin's release and database image. The Space section also names the console digests that a direct approval was reviewed under, and the Space source's group.
 
-**Pinned** (`"follow": false`) is the default and behaves as the Python supervisors do. Each origin needs `api`, the reviewed api digest. A start refuses unless exactly one running `rakazo` api container runs that image, and the provider runs in it. An api rebuild stops the origin at its next restart, as today.
+**Pinned** (`"follow": false`) is the default and behaves as the Python supervisors do. Each origin needs `api`, the reviewed api digest. A start refuses unless exactly one running `rakazo` api container runs that image, and the provider runs in it. An api rebuild stops the origin at its next restart, as it did under the systemd units.
 
 The Python Space release uses its console image constant both as the reviewed api image and in the direct-approval digest. The configuration keeps the two apart: `review.image` stays the image a direct approval was reviewed under, while the provider runs in `api`, as the card provider already does.
 
@@ -27,7 +27,7 @@ The Python Space release uses its console image constant both as the reviewed ap
 
 1. The api image is the image of the one running `rakazo` api container whose health is `healthy`. No image is pulled: every `docker run` keeps `--pull=never`, and the image is already on the host. No container, more than one, an unhealthy one or an image that is not a `sha256:` digest refuses the start.
 2. Before the Space provider starts, the [canary](#the-canary) runs in that image under the fresh Space login. Only `match` lets the provider start.
-3. When the canary answers `mismatch`, the Space origin cleans up, stays stopped and reports `canary did not match <image>` in its status and log. It does not retry that image. It checks the api image every 30 seconds and starts again once the image changes. Restarting the service retries the same image, for example after a new pin.
+3. When the canary answers `mismatch`, the Space origin cleans up and stays stopped. Its status gives the reason `canary did not match` and the image, and its log says `canary did not match <image>`. It does not retry that image. It checks the api image every 30 seconds and starts again once the image changes. Restarting the service retries the same image, for example after a new pin.
 4. Any other canary failure also keeps the provider stopped, with the reason `canary unavailable`. Examples: Docker cannot start it, it crashes, it gives another answer, or 60 seconds pass. The origin tries again after 15 seconds, as after any failed start.
 5. The card origin in follow mode starts only if the Space canary passed on the same image under the same pin. The Space supervisor keeps a root-only marker, `/run/ztatement-follow/verified`, holding the image and a SHA-256 of the pin:
    - it deletes the marker before anything else at every start and in every stop cleanup, and any error other than its absence fails that start;
@@ -111,7 +111,7 @@ Evidence: a local copy of the installed release, checked file by file against it
 
 1. The new release was staged next to the inline one, which stays installed. It carries the site profile in `ops/site.json`, the template `account_match.sql` and the canary.
 2. A dry launch check of the source passed before the switch. It used the release's launcher and the existing `binding.json` with the two changes below.
-3. `binding.json` changed in two keys only: `revision`, to the new release, and the feed `uid`, to the repository's provider uid. The certificate, delivery and every other key stayed the same.
+3. With the Space services stopped, `binding.json` changed in two keys only: `revision`, to the new release, and the feed `uid`, to the repository's provider uid. The certificate, delivery and every other key stayed the same.
 4. The configuration dropped `space.inline` and named the new release, still pinned. Then it turned on follow mode with the owner's pin.
 
 Evidence from the switch:
@@ -140,19 +140,26 @@ Evidence from the switch:
 
 The reference match accepts a message only if all of these hold:
 
-- It is a root message, not a reply, written by the approved account as a user, without a bot.
+- It is a root message, not a reply, written by the approved account as a user, without a bot. It carries no reply quote or reply preview.
 - It is in a group thread of the approved Space, not a direct, member, helper, bot or external thread.
 - The group is not archived. The pinned bot is a member, belongs to the Space and is not archived.
+- The approved account is still a member of the Space, and the Space is neither paused nor being deleted.
 - The message has exactly one `thread.message.*` event, its creation, so it was never edited or deleted.
-- The creation is at or after the grant's `validFrom`, or its `directFrom` with a direct record. The projection does not show older messages, so an older message cannot be the pin.
-- The message has exactly one non-empty text block, and `textSha256` is the SHA-256 of its UTF-8 text.
+- The creation is at or after the grant's `validFrom`. The projection does not show older messages, so an older message cannot be the pin. A direct record's `directFrom` does not apply: it limits direct threads only, and a pin is always in a group thread.
+- The message has exactly one block, of kind `text`, with only `kind` and `text`. The text is well-formed Unicode and not only whitespace, and `textSha256` is the SHA-256 of its UTF-8 bytes.
 
-Before installing a pin, `verify_observation` with the message id, an empty `replyTo` and `textSha256` should return `observed: true`. It reads the message through the same projection, by way of the receiver. The canary on the Rakazo host is still the check that decides.
+Before installing a pin, `verify_observation` with the message id, an empty `replyTo` and `textSha256` should return `observed: true`. It reads the message through the same projection, by way of the receiver. It has limits as a pre-check:
+
+- It answers only within the receiver's 14-day retention, counted from the message's creation. An older message can still be a pin even though `verify_observation` denies it.
+- It does not check the pinned group or bot.
+
+The canary on the Rakazo host is the check that decides.
 
 A pin that worked can stop matching. The next Space start then reports a mismatch if:
 
 - the message is edited or deleted;
 - the group is archived, or the bot leaves it or is archived;
+- the account leaves the Space, or the Space is paused or being deleted;
 - a new grant moves `validFrom` past the message.
 
 The pin has no expiry of its own. An existing message can serve as the pin. A message posted for this purpose, in a group that will not be archived, and never edited, is harder to break by accident.
@@ -166,8 +173,8 @@ Every Space start repeats the whole sequence:
 3. Take the running healthy api image.
 4. Create a fresh 24-hour login.
 5. Run the canary.
-6. Start the provider.
-7. Write the marker.
+6. Write the marker, as soon as the canary matches. From then on a card start can pass.
+7. Start the provider. If that fails, the stop cleanup deletes the marker again.
 
 It runs at the 23-hour restart, after an api image change, at a service restart, and 15 seconds after any failed start other than a mismatch. Each case in turn:
 
@@ -177,7 +184,7 @@ It runs at the 23-hour restart, after an api image change, at a service restart,
   - The card origin waits with `waiting for the Space canary`, retrying every 15 seconds, until the marker names the new image. Then it starts.
   - Nothing is pulled or built. The new image is the one Rakazo already runs.
 - **The card origin reads the marker only when it starts.** A running card origin keeps serving through a Space restart. It reads the marker again at its own next start: after 23 hours, on an image change or after a failure.
-- **A mismatch.** The Space origin stays stopped with `canary did not match <image>` and checks the image every 30 seconds. It starts again only when the image changes. A card start meanwhile waits for the marker. Restarting `space-origin` retries the same image, for example after a new pin.
+- **A mismatch.** The Space origin stays stopped, with the reason `canary did not match` and the image in its status, and checks the image every 30 seconds. It starts again only when the image changes. A card start meanwhile waits for the marker. Restarting `space-origin` retries the same image, for example after a new pin.
 
 ### Changing the pin
 
@@ -191,18 +198,31 @@ The configuration is read at every start, so nothing else changes. After a new g
 
 ### Rollback
 
-- **Follow to pinned.**
-  - Set `"follow": false`, remove `canary`, and set `api` in both origins to the image they run now, which the marker names.
-  - Then restart both origins.
-  - A digest saved before an api rebuild no longer runs, and a pinned start refuses it.
+The running api image comes first in every rollback:
+
+- While the Space origin runs, the marker names it.
+- When the Space origin is stopped, for example after a mismatch, the marker is gone. Use `docker inspect --format '{{.Image}}'` on the running `rakazo` api container. After a mismatch, the `image` in `/run/ztatement-supervisor/space.json` shows it too.
+
+Review that image before pinning it. A digest saved before an api rebuild no longer runs, and a pinned start refuses it.
+
+Order matters whenever `binding.json` changes. The stop cleanup refuses unless `binding.json` names the release the running origin started from. If `binding.json` changes first, the cleanup leaves the provider container, its socket and its login behind. A start with a different provider uid then refuses the leftover socket. So stop everything before editing `binding.json`. The origins read `config.json` only when they start, and `SPACE_REVISION` is used only by the Space source, so `up -d` on its own would recreate the Space source and leave both origins on the old configuration.
+
+- **Follow to pinned.** `binding.json` stays as it is.
+  1. Set `"follow": false`, remove `canary`, and set `api` in both origins to the running api image.
+  2. Restart both origins with the command under [Changing the pin](#changing-the-pin).
 - **Back to an inline-profile Space release.**
-  - Restore three files:
-    - `binding.json` (`revision` and the feed `uid`);
-    - `config.json` (`space.inline` and the release);
-    - `.env` (`SPACE_REVISION`).
-  - Then run `docker compose --project-directory /etc/ztatement-supervisor up -d`, which recreates the Space source on the old release.
-  - Such a release pins its api image in its code, so after a Rakazo rebuild it needs the in-place re-pin first.
-- **Back to the systemd units.** See [Host switch](#host-switch). `binding.json` must name the revision and feed uid of the release the units run. Those releases pin the api image in their code too, so the same re-pin applies after a rebuild.
+  1. Record the running api image.
+  2. Run `docker compose --project-directory /etc/ztatement-supervisor down` while `binding.json` still names the running release. Each origin runs its stop cleanup.
+  3. Restore `binding.json` (`revision` and the feed `uid`) and `.env` (`SPACE_REVISION`).
+  4. In `config.json`, set `"follow": false`, remove `canary`, restore `space.inline` and the inline release, and set `api` in both the Space and the card section to the recorded image.
+  5. The inline release pins its api image in its `standing_origin.py`, and the configuration must equal it. If Rakazo has rebuilt its api since that constant was set, re-pin the release in place first: the constant and the MANIFEST.
+  6. Run `docker compose --project-directory /etc/ztatement-supervisor up -d`.
+- **Back to the systemd units.**
+  1. Record the running api image.
+  2. Run `docker compose --project-directory /etc/ztatement-supervisor down` first, while `binding.json` still names the running release.
+  3. Restore `binding.json` to the revision and feed uid of the release the units run.
+  4. The units' releases pin the api image in their code: the Space release in `ops/standing_origin.py` and the card release in `ops/card_supervisor.py`. After a Rakazo rebuild, re-pin both in place, constant and MANIFEST.
+  5. Enable and start the units as under [Host switch](#host-switch).
 
 ## Equivalence with the systemd units
 
@@ -273,7 +293,7 @@ The host switch is a separate step:
 6. Watch one 23-hour restart.
 7. For follow mode, set `"follow": true`, remove both `api` fields, add the owner's `canary` pin ([Choosing the pin](#choosing-the-pin)), and restart the two origins. Follow mode refuses an inline-profile Space release. Replace it first with a release built from the merged revision, as in the [second decision](#second-decision-2026-12-20).
 
-Rollback: run `docker compose down`, which runs each origin's stop cleanup, then `systemctl enable --now` the four units. DynamicUser takes the state directory back at its next start. The other rollbacks are under [Follow in operation](#rollback).
+Rollback: run `docker compose down`, which runs each origin's stop cleanup, before changing `binding.json`. Then `systemctl enable --now` the four units. DynamicUser takes the state directory back at its next start. After a Space release change or a Rakazo rebuild, follow the steps under [Follow in operation](#rollback).
 
 ## Resources
 
