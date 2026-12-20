@@ -56,7 +56,7 @@ const events = {
     },
   },
 };
-let allowed = true, retained = true, gap = false, edits = null, grant = null, cardRole = "bot";
+let allowed = true, retained = true, invalidation = null, edits = null, grant = null, cardRole = "bot";
 // Lookup: bot root messages in the window, and the first direct reply by seq from any author.
 let candidates = [card], replies = [reply], window = null;
 const reads = [];
@@ -121,8 +121,12 @@ const tx = {
   },
   event: {
     async count({ where }) {
-      assert.deepEqual(where, { threadId: scope.thread, spaceId: scope.space, seq: { gte: 5, lt: 9 } });
-      return gap ? 3 : 4;
+      const { type, ...range } = where;
+      assert.deepEqual(range, { threadId: scope.thread, spaceId: scope.space, seq: { gte: 5, lt: 9 } });
+      // Slots 6 and 8 can be pruned thread.progress / thinking thread.meta.
+      const retained = ["thread.message.created", "thread.message.created"];
+      if (invalidation) retained.push(invalidation);
+      return retained.filter((kind) => !type || type.in.includes(kind)).length;
     },
     async findMany({ where, take }) {
       assert.equal(take, 2);
@@ -305,9 +309,21 @@ try {
   retained = false;
   assert.ok((await read(proofs)).error);
   retained = true;
-  gap = true;
-  assert.ok((await read(proofs)).error);
-  gap = false;
+  assert.equal((await read(proofs)).card.id, card.id);
+  for (const type of ["thread.message.deleted", "thread.cleared"]) {
+    invalidation = type;
+    assert.ok((await read(proofs)).error);
+    assert.equal((await read(status)).body.active, false);
+  }
+  invalidation = null;
+  const now = Date.now;
+  try {
+    Date.now = () => card.createdAt.getTime() + 86_400_000;
+    assert.ok((await read(proofs)).error);
+    assert.equal((await read(status)).body.active, false);
+  } finally {
+    Date.now = now;
+  }
   cardRole = "user";
   assert.ok((await read(proofs)).error);
   cardRole = "bot";
@@ -329,7 +345,7 @@ try {
   events.answer.payload.replyPreview = preview;
   assert.equal((await read(proofs)).source.body.context.origin, "account-only");
   console.log(
-    "PASS card provider: DM thread by conversationMode (both threads present), card lookup by text digest in the request window, first direct reply only, duplicate and overflow refusal, message_user card, UI reply with automatic preview only, live status by ref, edits, scope, access, gap, API grant per card",
+    "PASS card provider: DM thread by conversationMode (both threads present), card lookup by text digest in the request window, first direct reply only, duplicate and overflow refusal, message_user card, UI reply with automatic preview only, live status by ref, edits, scope, access, pruned transient events, deletion, clear, retention, API grant per card",
   );
 } finally {
   server.close();

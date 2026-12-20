@@ -29,6 +29,27 @@ PROVISION = [sys.executable, "-IB", "tests/ops/provision_test.py"]
 FACTS = [sys.executable, "-IB", "tests/ops/card_facts_test.py"]
 MUTANTS = [
     (
+        "card deletion",
+        "adapters/rakazo/rakazo_provider.mjs",
+        '"thread.cleared", "thread.message.deleted"',
+        '"thread.cleared"',
+        NODE,
+    ),
+    (
+        "card clear",
+        "adapters/rakazo/rakazo_provider.mjs",
+        '"thread.cleared", "thread.message.deleted"',
+        '"thread.message.deleted"',
+        NODE,
+    ),
+    (
+        "card retention",
+        "adapters/rakazo/rakazo_provider.mjs",
+        'created > Date.now() - 86_400_000',
+        'true',
+        NODE,
+    ),
+    (
         "card binding (replyTo and parentDigest)",
         SERVICE,
         (
