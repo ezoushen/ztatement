@@ -80,9 +80,9 @@ async function readRecord(tx, scope, id, author) {
   return { message, history, active: true, complete: true };
 }
 
-// The later record must fall inside one gap-free event range that starts at the first record.
+// The later record must fall inside the first record’s thread event range.
 // grantScope is what the host's API grant must name for an api:-marked message.
-async function checkRecords(tx, scope, grantScope, access, records) {
+async function checkRecords(tx, scope, grantScope, access, records, card = false) {
   const { space, group, thread } = scope;
   // Event.seq is unique per thread and allocated from nextEventSeq.
   // Count metadata only, without fetching unrelated event payloads.
@@ -97,10 +97,21 @@ async function checkRecords(tx, scope, grantScope, access, records) {
       (records.length === 2 && !(Number.isSafeInteger(records[1].history[0].seq) &&
         records[1].history[0].seq > start && records[1].history[0].seq < end)))
     throw new Error("Invalid event range");
-  const count = await tx.event.count({
-    where: { threadId: thread, spaceId: space, seq: { gte: start, lt: end } },
-  });
-  if (count !== end - start) throw new Error("Event gap");
+  const range = { threadId: thread, spaceId: space, seq: { gte: start, lt: end } };
+  if (card) {
+    // Rakazo removes progress and thinking events at run completion. Their
+    // sequence numbers stay allocated. Only rely on retained message history
+    // inside the shortest supported chat retention period (one whole day).
+    const created = records[0].message.createdAt.getTime();
+    if (!(created > Date.now() - 86_400_000)) throw new Error("Card outside retention");
+    const invalidations = await tx.event.count({
+      where: { ...range, type: { in: ["thread.cleared", "thread.message.deleted"] } },
+    });
+    if (invalidations !== 0) throw new Error("Card history invalidated");
+  } else {
+    const count = await tx.event.count({ where: range });
+    if (count !== end - start) throw new Error("Event gap");
+  }
   for (const record of records) {
     const { id, clientNonce } = record.message;
     if (!clientNonce?.startsWith("api:")) continue;
@@ -347,7 +358,7 @@ export function createCardProvider(pins, client, authorize) {
             replyToMessageId: parent,
           }),
         ];
-        await checkRecords(tx, scope, { ...scope, parent, reply }, access, records);
+        await checkRecords(tx, scope, { ...scope, parent, reply }, access, records, true);
         return { challenge, records };
       },
       { isolationLevel: "RepeatableRead", timeout: 1100, maxWait: 150 },
