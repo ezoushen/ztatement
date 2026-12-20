@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Example source adapter](space-origin.md) · [Card authorization](card-authorization.md)
 
-Status: decided on 2026-12-20. The owner chose [option C](#decision): keep the current services. Nothing in this record is deployed.
+Status: decided on 2026-12-20. The owner chose [option C](#decision): keep the current services. Since 2026-12-20 they have run on the Rakazo host under Docker Compose, in follow mode ([Rakazo-host services under Docker Compose](supervisor.md)). Options 2a and 2b were not built.
 
 ## Why this exists
 
@@ -68,7 +68,7 @@ What changes in trust: "Rakazo runs the reviewed image" becomes "the provider ru
 - **Lost:** a review step before each Rakazo upgrade. A semantic change that the canary and the shape checks miss would be read without review.
 - **Gained:** the provider's database client stays in step with the running schema.
 
-The owner approved this on 2026-12-20, and [Rakazo-host services under Docker Compose](supervisor.md) implements it. Until that is deployed, re-pinning stays manual.
+The owner approved this on 2026-12-20, and [Rakazo-host services under Docker Compose](supervisor.md) implements it. The Rakazo host has run it in follow mode since 2026-12-20, so a Rakazo rebuild no longer needs a manual re-pin.
 
 ## Definition of done
 
@@ -189,7 +189,7 @@ No option meets "at most one MCP connection and one skill" with nothing else to 
 
 ### Cost per Rakazo upgrade
 
-For 2a, none once the feed is upstream, because it is a versioned interface. Until then it is one branch on the owner's build, with no database schema change. For 2b, the same once upstream. Until then its branch carries a migration in the most frequently changed file. For C, each api rebuild needs a manual re-pin until the approved automatic follow described under [Decision](#decision) is deployed.
+For 2a, none once the feed is upstream, because it is a versioned interface. Until then it is one branch on the owner's build, with no database schema change. For 2b, the same once upstream. Until then its branch carries a migration in the most frequently changed file. For C, each api rebuild needed a manual re-pin until 2026-12-20. On that day the approved automatic follow described under [Decision](#decision) was deployed. Since then the origins follow the running api image, and an upgrade needs no re-pin while the canary pin still matches.
 
 ## Audit trail
 
