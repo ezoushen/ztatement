@@ -87,7 +87,7 @@ Limits:
 - `inline` is refused with follow mode. Such a release has no canary, and it pins its api image in its own code.
 - `inline` is refused in the card section.
 - A missing or malformed field is refused. A `sourceGid` equal to either provider id is refused.
-- A re-pin changes the release (its constant and MANIFEST) and `api` together, as the in-place re-pin does today.
+- A re-pin changes the release, its constant and MANIFEST, together with `api`. This is the same in-place edit that re-pinned the releases under the systemd units.
 - The console image must stay on the host: every `docker run` keeps `--pull=never`.
 
 Without `inline`, nothing changes: the release must carry `ops/site.json` and the template `account_match.sql`, and the repository's provider ids apply.
@@ -221,7 +221,12 @@ Order matters whenever `binding.json` changes. The stop cleanup refuses unless `
   1. Record the running api image.
   2. Run `docker compose --project-directory /etc/ztatement-supervisor down` first, while `binding.json` still names the running release.
   3. Restore `binding.json` to the revision and feed uid of the release the units run.
-  4. The units' releases pin the api image in their code: the Space release in `ops/standing_origin.py` and the card release in `ops/card_supervisor.py`. After a Rakazo rebuild, re-pin both in place, constant and MANIFEST.
+  4. The units' releases pin the api image in their code.
+     - A Space release built from the repository pins it as `IMAGE` in `ops/site_console.py`, which `ops/standing_origin.py` imports.
+     - An inline-profile Space release pins it in `ops/standing_origin.py` itself.
+     - The card release pins it as `IMAGE` in `ops/card_supervisor.py`.
+
+     After a Rakazo rebuild, re-pin both releases in place: the constant and the MANIFEST.
   5. Enable and start the units as under [Host switch](#host-switch).
 
 ## Equivalence with the systemd units
