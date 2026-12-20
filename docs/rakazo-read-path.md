@@ -68,7 +68,7 @@ What changes in trust: "Rakazo runs the reviewed image" becomes "the provider ru
 - **Lost:** a review step before each Rakazo upgrade. A semantic change that the canary and the shape checks miss would be read without review.
 - **Gained:** the provider's database client stays in step with the running schema.
 
-The owner approved this on 2026-12-20, and [Rakazo-host services under Docker Compose](supervisor.md) implements it. Until that is deployed, re-pinning stays manual.
+The owner approved this on 2026-12-20, and [Rakazo-host services under Docker Compose](supervisor.md) implements it. The Rakazo host has run it in follow mode since 2026-12-20, so a Rakazo rebuild no longer needs a manual re-pin.
 
 ## Definition of done
 
