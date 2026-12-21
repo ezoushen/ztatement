@@ -7,12 +7,12 @@
 
 Run the [four Compose services](supervisor.md) on the Rakazo host. The two providers run inside the Rakazo api image and use its database client, row security and decryption. The receiver, authorizer and signer run on the receiver host.
 
-| Service | What it does |
+| Compose service | What it does |
 | --- | --- |
-| `ztatement-origin` | Reads eligible account events and serves the local digest feed. |
-| `ztatement-space` | Signs observations and sends snapshots to the receiver. |
-| `ztatement-card-origin` | Reads the designated bot’s direct thread. |
-| `ztatement-card-source` | Signs reply proofs and answers live checks over the authenticated relay. |
+| `space-origin` | Reads eligible account events and serves the local digest feed. |
+| `space-source` | Signs observations and sends snapshots to the receiver. |
+| `card-origin` | Reads the designated bot’s direct thread. |
+| `card-source` | Signs reply proofs and answers live checks over the authenticated relay. |
 
 Follow the [account and scope checks](space-origin.md) before granting access. The restricted read-only database login lasts 24 hours. The origin restarts every 23 hours. Keep the observation key and card source key separate.
 

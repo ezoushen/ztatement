@@ -46,7 +46,9 @@ Use a raw 32-byte Ed25519 private key readable only by the container user (mode 
 
 ## Role labels
 
-For a shared HTTPS receiver, choose client labels in the [receiver binding](receiver.md#example-binding). Use each label consistently in `mcp.auth`, `mcp.peers`, `mcp.sourceAccess` and `mcp.toolAccess`. For example, give a client named `reviewer` access to source `alpha` with `"sourceAccess": {"reviewer": ["alpha"]}` and `"toolAccess": {"reviewer": ["verify_observation"]}`. Keep entries for all other clients. To grant card access, use a [complete tool pair](card-authorization.md#one-mcp-front).
+For a shared HTTPS receiver, choose client labels in the [receiver binding](receiver.md#example-binding). Use each label consistently in `mcp.auth`, `mcp.peers`, `mcp.sourceAccess` and `mcp.toolAccess`. When renaming a client, also update any matching `mcp.singleSourceRoles` and `mcp.expiresAt` entries, then restart the receiver.
+
+For example, give a client named `reviewer` access to source `alpha` with `"sourceAccess": {"reviewer": ["alpha"]}` and `"toolAccess": {"reviewer": ["verify_observation"]}`. Keep entries for all other clients. To grant card access, use a [complete tool pair](card-authorization.md#one-mcp-front).
 
 The bundled services use these defaults for the statement endpoint and the internal card connection.
 
@@ -63,7 +65,7 @@ For a custom build that needs different service labels, replace the `roles` assi
 roles: RoleCatalog = adapters.Roles(requester="workflow", responder="cardbot")
 ```
 
-Use five distinct, nonempty labels. Rebuild the receiver and authorizer with the same settings. If you rename the publisher or client, match the peer bindings and edge socket names to the new labels. Keep the defaults with the stock edge and clients. Renaming an HTTPS client alone requires only the receiver binding.
+Use five distinct, nonempty labels. Choose ASCII identifiers such as `workflow` and `cardbot` for the two internal card roles: the receiver sends them in the `Ztatement-Role` HTTP header. Rebuild the receiver and authorizer with the same settings. If you rename the publisher or client, match the peer bindings and edge socket names to the new labels. Keep the defaults with the stock edge and clients. Renaming an HTTPS client alone requires only the receiver binding.
 
 ## Shared HTTPS delivery
 

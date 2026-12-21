@@ -1,4 +1,4 @@
-"""Compatibility with the signed synthetic snapshot captured on c92f92a."""
+"""Source boundaries, card delivery and compatibility with a pre-refactor v1 snapshot."""
 
 import asyncio
 import json
@@ -11,6 +11,13 @@ from unittest.mock import AsyncMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ztatement.runtime.delivery import accept
 from ztatement.runtime.observations import SpaceIndex, verify
+
+
+def core_boundary():
+    package = Path(__file__).resolve().parents[2] / "ztatement"
+    for path in package.rglob("*.py"):
+        if path.relative_to(package).parts[0] != "adapters":
+            assert "rakazo" not in path.read_text().casefold(), path
 
 
 def legacy(root):
@@ -28,7 +35,7 @@ def legacy(root):
     cfg["index"].received(body, 1767225600)
     assert verify(cfg, query, 1767225601)["observed"] is True
 
-    # Index the same verified contents through a different route projection.
+    cfg["index"] = SpaceIndex()
     other = {k: v for k, v in body.items() if k not in route}
     with patch("ztatement.runtime.observations.protocol") as dialect:
         dialect.snapshot_route.return_value = route
@@ -147,6 +154,7 @@ async def alternate(root):
         assert body["receipts"][0]["body"]["textSha256"] == sha256(b"hello").hexdigest()
 
 
+core_boundary()
 labels()
 with TemporaryDirectory() as tmp:
     legacy(Path(tmp))

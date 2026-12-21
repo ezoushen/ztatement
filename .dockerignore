@@ -7,7 +7,13 @@
 !ztatement/statements.py
 !ztatement/runtime/*.py
 !ztatement/source/__init__.py
+!ztatement/source/config.py
+!ztatement/source/ports.py
 !ztatement/source/source_relay.py
+!ztatement/adapters/__init__.py
+!ztatement/adapters/rakazo/__init__.py
+!ztatement/adapters/rakazo/defaults.py
+!ztatement/adapters/rakazo/feed.py
 !ztatement/mcp/__init__.py
 !ztatement/mcp/central.py
 !ztatement/mcp/project_verify.py

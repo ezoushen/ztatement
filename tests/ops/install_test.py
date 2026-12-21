@@ -1,6 +1,7 @@
 """Exercise role boundaries without starting Docker or editing the user's Codex home."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,32 @@ with TemporaryDirectory() as tmp:
         lines = calls.read_text().splitlines()
         calls.unlink()
         return lines
+
+    image = home / "app"
+    rules = [
+        rule for rule in (root / ".dockerignore").read_text().splitlines()
+        if rule and not rule.startswith("#")
+    ]
+    assert rules[0] == "**" and all(rule.startswith("!") for rule in rules[1:])
+    for rule in rules[1:]:
+        if rule.startswith("!ztatement/"):
+            for path in root.glob(rule[1:]):
+                dest = image / path.relative_to(root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
+    subprocess.run(
+        [
+            sys.executable,
+            "-IB",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from ztatement.runtime import watcher_runtime; "
+            "from ztatement.mcp import central; watcher_runtime.observations()",
+            str(image),
+        ],
+        cwd=home,
+        check=True,
+    )
 
     setup = root / "setup.sh"
     deploy = root / "deploy.sh"
