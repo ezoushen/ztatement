@@ -10,19 +10,29 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ztatement.runtime.delivery import accept
-from ztatement.runtime.observations import verify
+from ztatement.runtime.observations import SpaceIndex, verify
 
 
 def legacy(root):
     fixture = Path(__file__).resolve().parents[1] / "fixtures/observation-v1.json"
     data = json.loads(fixture.read_text())
-    cfg = data["config"] | {"db": str(root / "replica.db"), "replica": True}
+    cfg = data["config"] | {"directory": str(root), "index": SpaceIndex()}
+    route = {key: cfg.pop(key) for key in ("group", "thread")}
     query = {
         "messageId": "m",
         "replyTo": "",
         "textSha256": sha256(b"legacy").hexdigest(),
     }
     accept(cfg, data["snapshot"], 1767225600)
+    body = data["snapshot"]["body"]
+    cfg["index"].received(body, 1767225600)
+    assert verify(cfg, query, 1767225601)["observed"] is True
+
+    # Index the same verified contents through a different route projection.
+    other = {k: v for k, v in body.items() if k not in route}
+    with patch("ztatement.runtime.observations.protocol") as dialect:
+        dialect.snapshot_route.return_value = route
+        cfg["index"].received(other, 1767225600)
     assert verify(cfg, query, 1767225601)["observed"] is True
 
 
@@ -81,9 +91,67 @@ def labels():
         raise AssertionError("duplicate role labels")
 
 
+async def alternate(root):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from ztatement.runtime.watcher_runtime import publish
+
+    class Alternate:
+        def groups(self, request):
+            return request("channels")
+
+        def route(self, cfg, row):
+            return {"group": row[0], "thread": row[1]}
+
+        def head(self, row):
+            return row[2]
+
+        def start(self, row, activated, now):
+            self.now = now
+            return -1, False
+
+        def events(self, cfg, row, request, thread, after, head):
+            assert (thread, after, head) == ("topic", -1, 7)
+            return request("items")
+
+        def check_event(self, event, row, activated, direct):
+            assert event == (7, "hello")
+
+        def sequence(self, event, cfg):
+            return event[0]
+
+        def change(self, event, cfg):
+            return (
+                "create",
+                "item",
+                (self.now, None, sha256(event[1].encode()).hexdigest()),
+            )
+
+    key = Ed25519PrivateKey.generate()
+    cfg = dict(
+        directory=str(root),
+        collector="alt",
+        subject="owner",
+        space="s",
+        audience="lab",
+        public=key.public_key().public_bytes_raw().hex(),
+        activatedAt=1,
+    )
+    feed = {"channels": [("news", "topic", 7)], "items": [(7, "hello")]}
+    with patch("ztatement.runtime.watcher_runtime.send") as send:
+        await publish(
+            {"store": cfg, "tls": {}}, key, feed.__getitem__, {}, source=Alternate()
+        )
+        send.assert_awaited_once()
+        body = send.await_args.args[1]["body"]
+        assert body["cursor"] == 7
+        assert body["receipts"][0]["body"]["textSha256"] == sha256(b"hello").hexdigest()
+
+
 labels()
 with TemporaryDirectory() as tmp:
     legacy(Path(tmp))
     print("PASS pre-change v1 snapshot and receipt")
     asyncio.run(webhook(Path(tmp)))
     print("PASS card delivery contract")
+    asyncio.run(alternate(Path(tmp)))
+    print("PASS alternative feed through publish")

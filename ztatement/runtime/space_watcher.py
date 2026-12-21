@@ -20,7 +20,7 @@ def sync_group(cfg, key, row, fetch, now, source=None):
     """The source supplies trusted thread metadata, head, and ordered events."""
     source = source if source is not None else observations()
     bound = binding(cfg, row, source)
-    head = row["cursor"]
+    head = source.head(row)
     require(type(head) is int and head >= -1)
     # Existing threads start at their first snapshot. A thread created after
     # activation may already have a first message when discovered.
@@ -31,7 +31,6 @@ def sync_group(cfg, key, row, fetch, now, source=None):
         store.purge(now)
         require(store.cursor <= head)
         for event in fetch(bound["thread"], store.cursor, head):
-            require(event["seq"] <= head)
             source.check_event(event, row, activated, direct)
-            store.ingest(event, now)
+            store.ingest(event, now, head=head)
         return store.cursor

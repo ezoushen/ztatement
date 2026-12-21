@@ -67,10 +67,11 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
 
-    def ingest(self, event, now):
+    def ingest(self, event, now, *, head=None):
         seq = self.source.sequence(event, self.cfg)
         if seq is None:
             return
+        require(type(seq) is int and seq >= 0 and (head is None or seq <= head))
         if seq <= self.cursor:
             return
         with self.db:
@@ -123,10 +124,11 @@ class SpaceIndex:
             for key, value in self.routes.items()
             if now - value[0] <= FRESHNESS
         }
+        route = protocol.snapshot_route(body)
         routes[body["scope"]] = (
             body["issued"],
-            body["group"],
-            body["thread"],
+            route["group"],
+            route["thread"],
             frozenset(
                 r["body"]["messageId"]
                 for r in body["receipts"]

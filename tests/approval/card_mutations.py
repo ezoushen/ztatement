@@ -31,6 +31,8 @@ PORTS = [sys.executable, "-IB", "tests/runtime/source_ports_test.py"]
 DEFAULTS = "ztatement/adapters/rakazo/defaults.py"
 CARDS = "ztatement/adapters/rakazo/cards.py"
 MUTANTS = [
+    ("feed selection", "ztatement/runtime/watcher_runtime.py", "to_thread(source.groups, request)", 'to_thread(request, {"op": "groups"})', PORTS),
+    ("index route projection", "ztatement/runtime/observations.py", "route = protocol.snapshot_route(body)", "route = body", PORTS),
     ("receipt domain", DEFAULTS, "rakazo-account-observation-v1", "observation-v2", PORTS),
     ("snapshot domain", DEFAULTS, "rakazo-snapshot-v1", "snapshot-v2", PORTS),
     ("role collision", DEFAULTS, "len(set(labels)) == 5", "True", PORTS),

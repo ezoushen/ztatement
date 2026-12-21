@@ -40,6 +40,42 @@ def content_digest(payload, digest_feed):
 
 class Feed:
     @staticmethod
+    def groups(request):
+        return request({"op": "groups"})
+
+    @staticmethod
+    def head(row):
+        return row["cursor"]
+
+    @staticmethod
+    def events(cfg, row, request, thread, after, head):
+        while after < head:
+            page = request(
+                {
+                    "op": "batch",
+                    "thread": thread,
+                    "group": row["groupId"],
+                    "after": after,
+                    "through": head,
+                }
+            )
+            through = page["cursor"]
+            require(type(through) is int and after < through <= head)
+            last = after
+            for event in page["events"]:
+                require(type(event["seq"]) is int and last < event["seq"] <= through)
+                last = event["seq"]
+                yield event
+            if last < through:
+                yield {
+                    "spaceId": cfg["space"],
+                    "threadId": thread,
+                    "seq": through,
+                    "type": "skip",
+                }
+            after = through
+
+    @staticmethod
     def route(cfg, row):
         require(
             row["spaceId"] == cfg["space"]
@@ -72,6 +108,7 @@ class Feed:
 
     @staticmethod
     def check_event(event, row, activated, direct):
+        require(event["seq"] <= row["cursor"])
         created = row["threadCreatedAt"]
         if created > activated and event["type"] != "skip":
             stamp = datetime.fromisoformat(event["createdAt"])

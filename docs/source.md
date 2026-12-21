@@ -8,7 +8,7 @@ The [source configuration](../ztatement/source/config.py) selects the bundled Py
 
 Use a Linux host running an authorized event provider. The source image includes the watcher and publisher. The provider is a separate prerequisite because it controls account identity and access to messages. For Rakazo, review the [account and scope requirements](space-origin.md) and [group feed](../adapters/rakazo/group_port.mjs) and [host entry point](../ops/origin.mjs) before enabling access.
 
-Mount a dedicated directory containing the provider's Unix socket. The watcher checks its peer UID and sends newline-delimited JSON requests for `groups` and `batch`. The [collector](../ztatement/runtime/watcher_runtime.py) and [group reader](../ztatement/runtime/space_watcher.py) define the cursor and event contract. With `digestFeed` enabled, a creation carries the author, role, message ID, parent ID and exact text digest. A root has `replyToMessageId: null` in the feed and `replyTo: ""` in an MCP query.
+Mount a dedicated directory containing the provider's Unix socket. The watcher checks its peer UID and sends newline-delimited JSON requests for `groups` and `batch`. The [feed adapter](../ztatement/adapters/rakazo/feed.py) validates page order and interprets events. The [group reader](../ztatement/runtime/space_watcher.py) commits each change with its cursor. With `digestFeed` enabled, a creation carries the author, role, message ID, parent ID and exact text digest. A root has `replyToMessageId: null` in the feed and `replyTo: ""` in an MCP query.
 
 ## Configure the source host
 

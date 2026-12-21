@@ -18,7 +18,7 @@ if __name__ == "__main__":
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from ztatement.source.config import roles
+from ztatement.source.config import observations, roles
 from ztatement.runtime.delivery import MAX_BYTES, listener, send, snapshot, sweep
 from ztatement.runtime.observations import FRESHNESS, ID, SpaceIndex, scope
 from ztatement.runtime.space_watcher import binding, sync_group
@@ -40,35 +40,13 @@ def query(feed, request):
         return json.loads(line)
 
 
-def collect(cfg, key, row, request, now):
-    def fetch(thread, after, head):
-        while after < head:
-            page = request(
-                {
-                    "op": "batch",
-                    "thread": thread,
-                    "group": row["groupId"],
-                    "after": after,
-                    "through": head,
-                }
-            )
-            through = page["cursor"]
-            require(type(through) is int and after < through <= head)
-            last = after
-            for event in page["events"]:
-                require(type(event["seq"]) is int and last < event["seq"] <= through)
-                last = event["seq"]
-                yield event
-            if last < through:
-                yield {
-                    "spaceId": cfg["space"],
-                    "threadId": thread,
-                    "seq": through,
-                    "type": "skip",
-                }
-            after = through
+def collect(cfg, key, row, request, now, source=None):
+    source = source if source is not None else observations()
 
-    return sync_group(cfg, key, row, fetch, now)
+    def fetch(thread, after, head):
+        return source.events(cfg, row, request, thread, after, head)
+
+    return sync_group(cfg, key, row, fetch, now, source)
 
 
 def purge_all(directory, now):
@@ -77,17 +55,18 @@ def purge_all(directory, now):
             sweep({"db": str(path)}, now)
 
 
-async def publish(cfg, key, request, ack):
+async def publish(cfg, key, request, ack, source=None):
+    source = source if source is not None else observations()
     issued = int(time.time())
-    groups = await asyncio.to_thread(request, {"op": "groups"})
+    groups = await asyncio.to_thread(source.groups, request)
     require(isinstance(groups, list))
     errors = 0
     for row in groups:
         try:
             now = int(time.time())
-            bound = binding(cfg["store"], row)
+            bound = binding(cfg["store"], row, source)
             cursor = await asyncio.to_thread(
-                collect, cfg["store"], key, row, request, now
+                collect, cfg["store"], key, row, request, now, source
             )
             name = scope(bound)
             previous = ack.get(name)
