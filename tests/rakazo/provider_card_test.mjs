@@ -75,7 +75,11 @@ const direct = {
 let threadContext;
 const tx = {
   thread: {
-    async findUnique({ where, select }) {
+    // Prisma rejects null in a unique selector even when the id is present.
+    async findUnique({ where }) {
+      assert.notEqual(where.groupId, null, "groupId must not be null in findUnique");
+    },
+    async findFirst({ where, select }) {
       assert.deepEqual(where, { id: scope.thread, spaceId: scope.space, groupId: null });
       assert.deepEqual(select, { nextEventSeq: true });
       threadContext = where.id;
