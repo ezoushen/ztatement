@@ -1,6 +1,6 @@
-"""Bind the owner's first direct Rakazo reply to a bot card to one exact zloop request.
+"""Bind the owner's first direct account reply to a bot card to one exact zloop request.
 
-zloop opens a request and later takes the decision. Opening a request asks Rakazo, by webhook, to start a
+zloop opens a request and later takes the decision. Opening a request asks the bot service, by webhook, to start a
 ZoZo routine that fetches the card text and posts it unchanged. ZoZo then names the request and copies
 the card text back. Everything else comes from the source: the card, its first direct reply, their ids
 and times. The reply becomes a statement through the ztatement source and signer, and the pinned
@@ -18,7 +18,7 @@ from hashlib import sha256
 
 import rfc8785
 
-from ztatement.source.source_adapter import card_body
+from ztatement.source.config import protocol
 from ztatement.statements import check, digest, reference
 
 APPROVE = "核准"
@@ -26,8 +26,6 @@ FIELDS = ("zloop_run", "action", "card", "revision", "target")
 MAX_TTL = 3600
 CHAIN_SECONDS = 60
 DECISION_SECONDS = 15
-# Rakazo truncates a bot message_user post past 500 UTF-16 units; a cut card never matches.
-CARD_MAX = 500
 ID = "[A-Za-z0-9_-]{1,192}"
 FIELD = "[^\x00-\x1f\x7f]{1,256}"
 KEY = "[A-Za-z0-9_-]{1,64}"
@@ -114,6 +112,7 @@ class Authorizer:
 
     def __init__(self, path, scope, keys, chain, clock=time.time):
         self.scope, self.keys, self.chain, self.clock = scope, keys, chain, clock
+        self.cards = chain.notifier
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, scope TEXT NOT NULL, "
@@ -150,8 +149,7 @@ class Authorizer:
 
     async def _notify(self, rid):
         try:
-            async with asyncio.timeout(5):
-                await self.chain.notify(rid)
+            await self.cards.notify(rid)
         except Exception:  # noqa: BLE001 - the gate may open again; the request is kept
             return False
         self.db.execute("UPDATE requests SET notified=1 WHERE id=?", (rid,))
@@ -185,7 +183,7 @@ class Authorizer:
         request = dict(
             fields, id=secrets.token_hex(16), issued_at=now, expires_at=now + ttl
         )
-        if len(card_text(request).encode("utf-16-le")) // 2 > CARD_MAX:
+        if not self.cards.fits(card_text(request)):
             raise Denied("card text too long", "card_too_long")
         self.db.execute(
             "INSERT INTO requests (id, scope, request, state) VALUES (?, ?, ?, 'open')",
@@ -293,24 +291,7 @@ class Authorizer:
         ):
             raise Denied("source card malformed")
         # Only the source's id and time are used; text, bot and conversation come from here.
-        row = {
-            "role": "bot",
-            "botId": self.scope["bot"],
-            "authorUserId": None,
-            "clientNonce": None,
-            "threadId": self.scope["conversation"],
-            "id": card_id,
-            "text": text,
-            "createdAt": created,
-            "original": True,
-            "deleted": False,
-            "replyToMessageId": None,
-        }
-        expected = card_body(
-            row,
-            bot=self.scope["bot"],
-            **{k: self.scope[k] for k in ("issuer", "conversation", "audience")},
-        )
+        expected = protocol.expected_card(self.scope, card_id, text, created)
         context = body["context"]
         if context.get("replyTo") != card_id or context.get("parentDigest") != digest(
             expected

@@ -14,11 +14,12 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ztatement.source.config import protocol
 from ztatement.runtime.observations import DOMAIN, FRESHNESS, ID, TTL, scope
 from ztatement.source.source_relay import peer, tls
 from ztatement.statements import check, digest, require, seal
 
-SNAPSHOT = "rakazo-snapshot-v1"
+SNAPSHOT = protocol.snapshot
 MAX_BYTES = 4 * 1024 * 1024
 
 
@@ -44,8 +45,7 @@ def snapshot(cfg, key, now):
         SNAPSHOT,
         {
             "destination": destination(cfg),
-            "group": cfg["group"],
-            "thread": cfg["thread"],
+            **protocol.route(cfg),
             "scope": scope(cfg),
             "cursor": cursor,
             "issued": now,
@@ -64,13 +64,8 @@ def checked(key, domain, signed):
 def accept(cfg, envelope, now, *, reject_duplicates=False):
     key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(cfg["public"]))
     body = checked(key, SNAPSHOT, envelope)
-    require(
-        set(body)
-        == {"destination", "group", "thread", "scope", "cursor", "issued", "receipts"}
-        and body["destination"] == destination(cfg)
-        and body["scope"]
-        == scope(cfg | {"group": body["group"], "thread": body["thread"]})
-    )
+    route = protocol.snapshot_route(body)
+    require(body["destination"] == destination(cfg) and body["scope"] == scope(cfg | route))
     if "db" in cfg:
         require(scope(cfg) == body["scope"])
         path = Path(cfg["db"])

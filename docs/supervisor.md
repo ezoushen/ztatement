@@ -1,8 +1,8 @@
 # Rakazo-host services under Docker Compose
 
-[Read path decision](rakazo-read-path.md) · [Example source adapter](space-origin.md) · [Card authorization](card-authorization.md) · [Operations and rollback](space-deployment.md)
+[Rakazo read path](rakazo-read-path.md) · [Example source adapter](space-origin.md) · [Card authorization](card-authorization.md) · [Operations and rollback](space-deployment.md)
 
-Status: deployed. On 2026-12-20 the owner chose [option C](rakazo-read-path.md#decision) with Go binaries and one Compose command, and approved the image follow that record describes. The Rakazo host has run these services since that day, in [follow mode](#follow-in-operation) since the [second decision](#second-decision-2026-12-20).
+Run the [providers and sources](rakazo-read-path.md#where-the-services-run) on the Rakazo host. Choose pinned mode to require a reviewed api image digest or [follow mode](#follow-in-operation) to track the running image with a canary.
 
 One `docker compose up -d` starts the four Rakazo-host services in place of their systemd units. The two Python origin supervisors become one Go binary, [`ops/supervisor`](../ops/supervisor/). The providers, the canary and the two sources are unchanged release code.
 
@@ -38,7 +38,7 @@ The Python Space release uses its console image constant both as the reviewed ap
 
 Every other check is kept: approval and grant, direct record, host name and Docker endpoint, MANIFEST, account files, database checks, the fresh 24-hour login, the socket and approval checks before hand-over, and the approval check every 2 seconds. Each failure denies.
 
-The trust change is the one the [read path decision](rakazo-read-path.md#can-the-compose-deployment-absorb-the-re-pin) describes: "Rakazo runs the reviewed image" becomes "the provider runs the image Rakazo runs, and that image passes the canary".
+In follow mode, the canary checks one pinned message, not every change in the running image. [Verify a fresh observation after an api image update](rakazo-read-path.md#after-an-api-image-update).
 
 ## Inline-profile Space releases
 

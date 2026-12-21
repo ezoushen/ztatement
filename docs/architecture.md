@@ -12,7 +12,7 @@
 
 One application can perform both source and client roles with independent credentials. Several applications can share a host. A client connection alone provides no evidence that a message originated in that application.
 
-The receiver accepts multiple collectors speaking the existing v1 protocol. The included live source adapter is for Rakazo. T3 is a verification client. An independent T3 event reader and signer would be required for T3-originated messages.
+The receiver accepts multiple collectors speaking the existing v1 protocol. The [bundled source](source.md) reads Rakazo records. The [receiver](receiver.md) limits each client to the sources and tools assigned to its role. T3 is a verification client. An independent T3 event reader and signer would be required for T3-originated messages.
 
 ## Follow one message
 

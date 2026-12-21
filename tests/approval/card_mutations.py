@@ -27,7 +27,23 @@ GUARD_NAMES = [sys.executable, "-IB", "tests/ops/receiver_guard_test.py"]
 STANDING = [sys.executable, "-IB", "tests/ops/standing_test.py"]
 PROVISION = [sys.executable, "-IB", "tests/ops/provision_test.py"]
 FACTS = [sys.executable, "-IB", "tests/ops/card_facts_test.py"]
+PORTS = [sys.executable, "-IB", "tests/runtime/source_ports_test.py"]
+DEFAULTS = "ztatement/adapters/rakazo/defaults.py"
+CARDS = "ztatement/adapters/rakazo/cards.py"
 MUTANTS = [
+    ("feed selection", "ztatement/runtime/watcher_runtime.py", "to_thread(source.groups, request)", 'to_thread(request, {"op": "groups"})', PORTS),
+    ("index route projection", "ztatement/runtime/observations.py", "route = protocol.snapshot_route(body)", "route = body", PORTS),
+    ("receipt domain", DEFAULTS, "rakazo-account-observation-v1", "observation-v2", PORTS),
+    ("snapshot domain", DEFAULTS, "rakazo-snapshot-v1", "snapshot-v2", PORTS),
+    ("role collision", DEFAULTS, "len(set(labels)) == 5", "True", PORTS),
+    ("publisher grants", DEFAULTS, "if label == self.publisher:", "if label == self.client:", PORTS),
+    ("notification deadline", CARDS, "asyncio.timeout(5)", "asyncio.timeout(10)", PORTS),
+    ("webhook timeout", CARDS, "timeout=5", "timeout=10", PORTS),
+    ("idempotency key", CARDS, "zloop-card-", "card-", PORTS),
+    ("ignored webhook", CARDS, 'require(response.json().get("ignored") is not True)', "pass", PORTS),
+    ("UTF-16 units", CARDS, 'len(text.encode("utf-16-le")) // 2', "len(text)", PORTS),
+    ("500-unit inclusive", CARDS, "<= 500", "< 500", PORTS),
+    ("500-unit card limit at open", SERVICE, "if not self.cards.fits(card_text(request)):", "if False:"),
     (
         "card deletion",
         "adapters/rakazo/rakazo_provider.mjs",
@@ -145,13 +161,13 @@ MUTANTS = [
     ),
     (
         "designated bot for the card (G1)",
-        "ztatement/source/source_adapter.py",
+        "ztatement/adapters/rakazo/source_adapter.py",
         'row["role"] == "bot"\n        and row["botId"] == bot\n',
         'row["role"] == "bot"\n',
     ),
     (
         "bot replies refused (G1)",
-        "ztatement/source/source_adapter.py",
+        "ztatement/adapters/rakazo/source_adapter.py",
         (
             '    require(\n        row["role"] == "user"\n        and row["authorUserId"] == subject\n'
             '        and row["threadId"] == conversation\n    )\n    require(row["botId"] is None)\n'
@@ -188,15 +204,9 @@ MUTANTS = [
     ),
     (
         "automatic preview only, never a picked passage",
-        "ztatement/source/committed_source.py",
+        "ztatement/adapters/rakazo/committed_source.py",
         'and row["replyQuote"] == preview.get("text")',
         "",
-    ),
-    (
-        "500-unit card limit at open",
-        SERVICE,
-        "> CARD_MAX:",
-        "> 10**9:",
     ),
     (
         "DM thread bound by conversationMode",

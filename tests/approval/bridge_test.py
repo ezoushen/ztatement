@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.support.messages import events, fixture_records, row
 from ztatement.approval.ct_signer import current
-from ztatement.source.committed_source import CommittedSource, project_snapshot
+from ztatement.adapters.rakazo.committed_source import CommittedSource, project_snapshot
 from ztatement.statements import check, digest, reference
 
 

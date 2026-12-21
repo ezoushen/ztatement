@@ -84,7 +84,7 @@ Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` t
 
 The demo needs no configuration. Keep live bindings and credentials outside the repository.
 
-1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The included adapter reads Rakazo events.
+1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The [source guide](docs/source.md) covers the bundled Rakazo feed and role settings.
 2. **Receiver** — Set the audience and register each collector’s ID, account, public key, address and TLS fingerprint in `store.sources`. Configure the HTTPS hostname and certificates. Use `mcp.sourceAccess` and `mcp.toolAccess` to limit each client. See the [example binding](docs/receiver.md#example-binding).
 3. **Client** — Set the MCP URL to your receiver’s `https://<hostname>:<port>/mcp` endpoint. Store a unique bearer token in the client’s secret store and its SHA-256 digest in `mcp.auth` on the receiver.
 
@@ -99,4 +99,4 @@ The demo needs no configuration. Keep live bindings and credentials outside the 
 | Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) · [Rakazo host under Compose](docs/supervisor.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |
 | Earlier one-time approval experiment | [Statement protocol](docs/statement.md) · [Source bridge](docs/bridge.md) |
-| Approval by Rakazo card reply (proposal, not deployed) | [Card authorization](docs/card-authorization.md) · [Interface for zloop](docs/authorizer-interface.md) |
+| Approval by Rakazo card reply (requires separate setup) | [Card authorization](docs/card-authorization.md) · [Interface for zloop](docs/authorizer-interface.md) |

@@ -3,7 +3,7 @@
 zloop: open, decision. ZoZo: card, submit. The front authenticates the bearer token, resolves its role from
 the receiver's role table and names the backend role in the `ztatement-role` header. This process has no
 network listener: it serves the socket systemd passes it, which only root and the front can open.
-It holds the relay client identity, the signer socket and the Rakazo webhook key for the card routine;
+It holds the relay client identity, the signer socket and the bot webhook key for the card routine;
 it holds no source, signer or owner key, and no client token. The wire contract for zloop is
 docs/authorizer-interface.md.
 """
@@ -12,12 +12,10 @@ import inspect
 import json
 import os
 import re
-import ssl
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-import httpx
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mcp import ClientSession, StdioServerParameters, types
@@ -31,6 +29,7 @@ from starlette.routing import Route
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from ztatement.source.config import notifier, roles
 from ztatement.authorizer.service import FIELDS, ID, MAX_TTL, Authorizer, Denied
 from ztatement.mcp.central import signer_call
 from ztatement.mcp.project_verify import project_pins
@@ -44,7 +43,7 @@ TARGET = {"type": ["string", "object", "null"]}
 REQUEST = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
 SCOPE = {k: TARGET if k == "target" else TEXT for k in FIELDS}
 TOOLS = {
-    "zloop": {
+    roles.requester: {
         "open": (
             "Register one authorization request, or return the pending one for the same scope.",
             {**SCOPE, "ttl": {"type": "integer", "minimum": 1, "maximum": MAX_TTL}},
@@ -54,7 +53,7 @@ TOOLS = {
             {"request": REQUEST, **SCOPE},
         ),
     },
-    "zozo": {
+    roles.responder: {
         "card": (
             "Get the exact card text to post with message_user.",
             {"request": REQUEST},
@@ -68,30 +67,11 @@ TOOLS = {
 
 
 class Chain:
-    """Production hops: Rakazo webhook, mTLS source relay, socket-activated signer, pinned verifier."""
+    """Production hops: bot webhook, mTLS source relay, socket-activated signer, pinned verifier."""
 
     def __init__(self, relay, signer, pins, webhook=None):
-        self.relay, self.signer, self.pins, self.webhook = relay, signer, pins, webhook
-
-    async def notify(self, request):
-        """Start the bot's card routine through its Rakazo inbound webhook."""
-        hook = self.webhook
-        key = Path(hook["secret"])
-        info = key.lstat()
-        require(key.is_absolute() and key.is_file() and not info.st_mode & 0o077)
-        trust = ssl.create_default_context(cafile=hook.get("ca"))
-        async with httpx.AsyncClient(timeout=5, verify=trust, trust_env=False) as http:
-            response = await http.post(
-                hook["url"],
-                json={"event": "zloop-card", "request": request},
-                headers={
-                    "Authorization": "Bearer " + key.read_text().strip(),
-                    "Idempotency-Key": "zloop-card-" + request,
-                },
-            )
-        require(response.status_code == 200)
-        # Rakazo accepts but ignores a delivery that starts no routine.
-        require(response.json().get("ignored") is not True)
+        self.relay, self.signer, self.pins = relay, signer, pins
+        self.notifier = notifier(webhook)
 
     async def lookup(self, digest, after, before):
         query = {"op": "card", "digest": digest, "after": after, "before": before}
@@ -181,7 +161,7 @@ def role_server(authorizer, tools, codes):
 def build(authorizer):
     managers = {
         role: StreamableHTTPSessionManager(
-            role_server(authorizer, tools, codes=role == "zloop"),
+            role_server(authorizer, tools, codes=role == roles.requester),
             stateless=True,
             json_response=True,
             max_request_body_size=16384,

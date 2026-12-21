@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ztatement.source.committed_source import CommittedSource, project_snapshot
+from ztatement.source.config import protocol
 from ztatement.statements import reference, require, seal
 
 AUDIENCE = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001"
@@ -65,7 +65,7 @@ def source_key(config):
     return key
 
 
-def handle_cards(config, query):
+def handle_cards(config, query, source):
     """Find the scoped bot's root card by its text digest and sign the first direct reply to it.
 
     The index maps each signed ref to its card and reply so that status re-reads exactly that pair.
@@ -106,19 +106,12 @@ def handle_cards(config, query):
                 found = fetch(config["provider"], scope, "card", locator)
             else:
                 found = records
-            snapshot = project_snapshot(found, reply)
-            card, child = snapshot[parent][0], snapshot[reply][0]
-            require(card["replyToMessageId"] is None)
-            require(child["replyToMessageId"] == parent and child["seq"] > card["seq"])
-            return snapshot
+            return source.project_pair(found, parent, reply)
 
-        return CommittedSource(
+        return source.committed(
             read,
             key,
-            scope["space"],
-            scope["thread"],
-            scope["bot"],
-            scope["subject"],
+            scope,
             AUDIENCE,
             reply,
             cards=True,
@@ -134,7 +127,7 @@ def handle_cards(config, query):
             window = {k: query[k] for k in ("digest", "after", "before")}
             records = fetch(config["provider"], scope, "lookup", window)
             require(type(records) is list and len(records) == 2)
-            pair = tuple(record["message"]["id"] for record in records)
+            pair = source.message_ids(records)
             require(all(isinstance(v, str) and re.fullmatch(ID, v) for v in pair))
             require(pair[0] != pair[1])
             messages = bridge(*pair, records).messages()
@@ -153,9 +146,9 @@ def handle_cards(config, query):
         db.close()
 
 
-def handle(config, query):
+def handle(config, query, source=protocol):
     if config.get("cards") is True:
-        return handle_cards(config, query)
+        return handle_cards(config, query, source)
     scope = config["scope"]
     require(
         set(scope) == {"space", "group", "thread", "subject", "bot", "parent", "reply"}
@@ -181,22 +174,14 @@ def handle(config, query):
 
     def read(space, thread, mid):
         records = fetch(config["provider"], scope, "parent" if inspect else "reply")
-        snapshot = project_snapshot(records, mid)
-        plan = snapshot[parent][0]
-        require(plan["replyToMessageId"] is None)
-        require(plan["blocks"] == [{"kind": "text", "text": config["expectedText"]}])
-        if not inspect:
-            child = snapshot[reply][0]
-            require(child["replyToMessageId"] == parent and child["seq"] > plan["seq"])
-        return snapshot
+        return source.project_plan(
+            records, mid, parent, reply, config["expectedText"], inspect
+        )
 
-    bridge = CommittedSource(
+    bridge = source.committed(
         read,
         key,
-        scope["space"],
-        scope["thread"],
-        scope["bot"],
-        scope["subject"],
+        scope,
         AUDIENCE,
         parent if inspect else reply,
     )

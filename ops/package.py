@@ -6,7 +6,16 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+adapter = [
+    "ztatement/source/config.py",
+    "ztatement/source/ports.py",
+    "ztatement/adapters/__init__.py",
+    "ztatement/adapters/rakazo/__init__.py",
+    "ztatement/adapters/rakazo/defaults.py",
+]
 common = [
+    *adapter,
+    "ztatement/adapters/rakazo/feed.py",
     "ztatement/__init__.py",
     "ztatement/runtime/__init__.py",
     "ztatement/source/__init__.py",
@@ -56,13 +65,14 @@ specific = {
 # relay on the authorizer host. Each unit template is shipped at the bundle root.
 card = {
     "card-source": [
+        *adapter,
         "ztatement/__init__.py",
         "ztatement/source/__init__.py",
         "ztatement/statements.py",
         "ztatement/source/source_relay.py",
         "ztatement/source/source_reader.py",
-        "ztatement/source/committed_source.py",
-        "ztatement/source/source_adapter.py",
+        "ztatement/adapters/rakazo/committed_source.py",
+        "ztatement/adapters/rakazo/source_adapter.py",
         "adapters/rakazo/rakazo_provider.mjs",
         "adapters/rakazo/card_origin.mjs",
         "adapters/rakazo/group_origin.mjs",
@@ -75,12 +85,14 @@ card = {
         "ops/source312.txt",
     ],
     "card-authorizer": [
+        *adapter,
         "ztatement/__init__.py",
         "ztatement/authorizer/__init__.py",
         "ztatement/mcp/__init__.py",
         "ztatement/approval/__init__.py",
         "ztatement/source/__init__.py",
         "ztatement/statements.py",
+        "ztatement/adapters/rakazo/cards.py",
         "ztatement/authorizer/server.py",
         "ztatement/authorizer/service.py",
         "ztatement/mcp/central.py",
@@ -90,7 +102,7 @@ card = {
         "ztatement/approval/acceptance.py",
         "ztatement/approval/ct_signer.py",
         "ztatement/source/source_relay.py",
-        "ztatement/source/source_adapter.py",
+        "ztatement/adapters/rakazo/source_adapter.py",
         "ops/card_launch.py",
         "ops/card_guard.py",
         "pyproject.toml",

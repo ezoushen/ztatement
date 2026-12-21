@@ -8,8 +8,6 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
-from datetime import datetime
-from hashlib import sha256
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -20,11 +18,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from ztatement.source.config import observations, protocol
 from ztatement.statements import check, digest, require, seal
 
 TTL = 14 * 86400
 FRESHNESS = 120
-DOMAIN = "rakazo-account-observation-v1"
+DOMAIN = protocol.receipt
 ID = r"[a-zA-Z0-9_-]{1,192}"
 
 
@@ -38,37 +37,9 @@ def scope(cfg):
     return digest(values)
 
 
-def content_digest(payload, digest_feed):
-    if digest_feed:
-        require(
-            set(payload)
-            == {"role", "author", "messageId", "replyToMessageId", "textSha256"}
-            and set(payload["author"]) == {"id"}
-        )
-        value = payload["textSha256"]
-        require(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value))
-        return value
-    require("textSha256" not in payload)
-    blocks = payload["blocks"]
-    if (
-        len(blocks) != 1
-        or set(blocks[0]) != {"kind", "text"}
-        or blocks[0]["kind"] != "text"
-    ):
-        return None
-    text = blocks[0]["text"]
-    if (
-        not isinstance(text, str)
-        or not text.strip()
-        or payload.get("replyQuote")
-        or payload.get("replyQuotes")
-    ):
-        return None
-    return sha256(text.encode()).hexdigest()
-
-
 class Store:
-    def __init__(self, cfg, key):
+    def __init__(self, cfg, key, source=None):
+        self.source = source if source is not None else observations()
         require(key.public_key().public_bytes_raw().hex() == cfg["public"])
         self.cfg, self.key = cfg, key
         self.db = sqlite3.connect(cfg["db"])
@@ -96,29 +67,23 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
 
-    def ingest(self, event, now):
-        require(
-            event["spaceId"] == self.cfg["space"]
-            and event["threadId"] == self.cfg["thread"]
-        )
-        if event["type"] == "heartbeat":
+    def ingest(self, event, now, *, head=None):
+        seq = self.source.sequence(event, self.cfg)
+        if seq is None:
             return
-        seq = event["seq"]
-        require(type(seq) is int and seq >= 0)
+        require(type(seq) is int and seq >= 0 and (head is None or seq <= head))
         if seq <= self.cursor:
             return
         with self.db:
             self.db.execute("UPDATE state SET cursor=?", (seq,))
-            kind = event["type"]
-            if kind == "thread.cleared":
+            kind, mid, message = self.source.change(event, self.cfg)
+            if kind == "clear":
                 self.db.execute("DELETE FROM receipts")
                 return
-            if not kind.startswith("thread.message."):
+            if kind == "skip":
                 return
-            p = event["payload"]
-            mid = p["messageId"]
             require(re.fullmatch(ID, mid))
-            if kind != "thread.message.created":
+            if kind == "invalidate":
                 self.db.execute(
                     """WITH RECURSIVE affected(id) AS (
                     SELECT ? UNION SELECT receipts.id FROM receipts JOIN affected ON parent=affected.id)
@@ -126,22 +91,11 @@ class Store:
                     (mid,),
                 )
                 return
-            if (
-                p.get("role") != "user"
-                or p.get("botId") is not None
-                or (p.get("author") or {}).get("id") != self.cfg["subject"]
-            ):
-                return
-            text_hash = content_digest(p, self.cfg.get("digestFeed") is True)
-            if text_hash is None:
-                return
-            stamp = datetime.fromisoformat(event["createdAt"])
-            require(stamp.tzinfo is not None)
-            created = int(stamp.timestamp())
+            require(kind == "create")
+            created, parent, text_hash = message
             require(created <= now + 30)
             if created + TTL <= now:
                 return
-            parent = p.get("replyToMessageId")
             require(parent is None or (re.fullmatch(ID, parent) and parent != mid))
             body = {
                 "scope": scope(self.cfg),
@@ -170,10 +124,11 @@ class SpaceIndex:
             for key, value in self.routes.items()
             if now - value[0] <= FRESHNESS
         }
+        route = protocol.snapshot_route(body)
         routes[body["scope"]] = (
             body["issued"],
-            body["group"],
-            body["thread"],
+            route["group"],
+            route["thread"],
             frozenset(
                 r["body"]["messageId"]
                 for r in body["receipts"]

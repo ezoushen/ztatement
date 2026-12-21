@@ -13,7 +13,7 @@ here = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(here))
 from tests.support.harness import invoke, verifier, write_pins
 from ztatement.mcp.signer_mcp import build
-from ztatement.source.source_adapter import attest
+from ztatement.adapters.rakazo.source_adapter import attest
 from ztatement.statements import Signer, digest, reference, seal
 
 

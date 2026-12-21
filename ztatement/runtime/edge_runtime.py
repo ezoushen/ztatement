@@ -7,6 +7,7 @@ import struct
 from contextlib import ExitStack
 from pathlib import Path
 
+from ztatement.source.config import roles
 from ztatement.statements import require
 
 
@@ -27,7 +28,7 @@ def bind_sockets(folder, stack):
         and stat.S_IMODE(info.st_mode) == 0o711
     )
     listeners = {}
-    for name in ("intake", "t3", "rakazo"):
+    for name in ("intake", roles.client, roles.publisher):
         path = directory / (name + ".sock")
         sock = stack.enter_context(socket.socket(socket.AF_UNIX))
         sock.bind(str(path))

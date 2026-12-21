@@ -2,11 +2,13 @@
 
 Each source signs observations for one account and audience and sends snapshots to the [MCP receiver](receiver.md). Deploy one instance per collector. Only the source needs the observation signing key. It opens no HTTP listener.
 
+The standard build includes the Rakazo adapter. Configure its socket and signing identity in [binding.json](#configure-the-source-host). No adapter name or database credentials belong in this file. Configure [client roles](#role-labels) on the receiver.
+
 ## Supply a local feed
 
 Use a Linux host running an authorized event provider. The source image includes the watcher and publisher. The provider is a separate prerequisite because it controls account identity and access to messages. For Rakazo, review the [account and scope requirements](space-origin.md) and [group feed](../adapters/rakazo/group_port.mjs) and [host entry point](../ops/origin.mjs) before enabling access.
 
-Mount a dedicated directory containing the provider's Unix socket. The watcher checks its peer UID and sends newline-delimited JSON requests for `groups` and `batch`. The [collector](../ztatement/runtime/watcher_runtime.py) and [group reader](../ztatement/runtime/space_watcher.py) define the cursor and event contract. With `digestFeed` enabled, a creation carries the author, role, message ID, parent ID and exact text digest. A root has `replyToMessageId: null` in the feed and `replyTo: ""` in an MCP query.
+Mount a dedicated directory containing the provider's Unix socket. The watcher checks its peer UID and sends newline-delimited JSON requests for `groups` and `batch`. The [feed adapter](../ztatement/adapters/rakazo/feed.py) validates page order and interprets events. The [group reader](../ztatement/runtime/space_watcher.py) commits each change with its cursor. With `digestFeed` enabled, a creation carries the author, role, message ID, parent ID and exact text digest. A root has `replyToMessageId: null` in the feed and `replyTo: ""` in an MCP query.
 
 ## Configure the source host
 
@@ -41,6 +43,29 @@ Create `binding.json` in the source configuration directory. Replace the example
 ```
 
 Use a raw 32-byte Ed25519 private key readable only by the container user (mode 0400 or 0600). Protect the TLS private key separately. Match the collector, space, subject, audience and public key to the receiver registry. The receiver pins this source's TLS certificate and address. The source pins the receiver's delivery certificate, whose subject alternative name must match `tls.host`.
+
+## Role labels
+
+For a shared HTTPS receiver, choose client labels in the [receiver binding](receiver.md#example-binding). Use each label consistently in `mcp.auth`, `mcp.peers`, `mcp.sourceAccess` and `mcp.toolAccess`. When renaming a client, also update any matching `mcp.singleSourceRoles` and `mcp.expiresAt` entries, then restart the receiver.
+
+For example, give a client named `reviewer` access to source `alpha` with `"sourceAccess": {"reviewer": ["alpha"]}` and `"toolAccess": {"reviewer": ["verify_observation"]}`. Keep entries for all other clients. To grant card access, use a [complete tool pair](card-authorization.md#one-mcp-front).
+
+The bundled services use these defaults for the statement endpoint and the internal card connection.
+
+| Setting | Label | Tools |
+| --- | --- | --- |
+| `publisher` | `rakazo` | Verify observations, statements and status. Request statement review or revocation on the statement endpoint. |
+| `client`, `guest` | `t3`, `grok` | Verify observations, statements and status |
+| `requester` | `zloop` | `open`, `decision` |
+| `responder` | `zozo` | `card`, `submit` |
+
+For a custom build that needs different service labels, replace the `roles` assignment in [source/config.py](../ztatement/source/config.py) before building. For example, to rename the two internal card roles, use
+
+```python
+roles: RoleCatalog = adapters.Roles(requester="workflow", responder="cardbot")
+```
+
+Use five distinct, nonempty labels. Choose ASCII identifiers such as `workflow` and `cardbot` for the two internal card roles: the receiver sends them in the `Ztatement-Role` HTTP header. Rebuild the receiver and authorizer with the same settings. If you rename the publisher or client, match the peer bindings and edge socket names to the new labels. Keep the defaults with the stock edge and clients. Renaming an HTTPS client alone requires only the receiver binding.
 
 ## Shared HTTPS delivery
 
