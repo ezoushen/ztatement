@@ -80,20 +80,23 @@ async function readRecord(tx, scope, id, author) {
   return { message, history, active: true, complete: true };
 }
 
-// The later record must fall inside the first record’s thread event range.
-// grantScope is what the host's API grant must name for an api:-marked message.
-async function checkRecords(tx, scope, grantScope, access, records, card = false) {
-  const { space, group, thread } = scope;
-  // Event.seq is unique per thread and allocated from nextEventSeq.
-  // Count metadata only, without fetching unrelated event payloads.
-  const start = records[0].history[0].seq;
+// Read the scoped Thread before encrypted messages. Rakazo uses the Thread
+// result to populate its parent context, which can expire between requests.
+async function threadEnd(tx, { space, group, thread }) {
   const head = await tx.thread.findUnique({
     where: { id: thread, spaceId: space, groupId: group },
     select: { nextEventSeq: true },
   });
-  const end = head?.nextEventSeq;
+  if (!Number.isSafeInteger(head?.nextEventSeq)) throw new Error("Invalid thread head");
+  return head.nextEventSeq;
+}
+
+// grantScope is what the host's API grant must name for an api:-marked message.
+async function checkRecords(tx, scope, grantScope, access, records, end, card = false) {
+  const { space, thread } = scope;
+  const start = records[0].history[0].seq;
   if (!Number.isSafeInteger(start) || start < 0 ||
-      !Number.isSafeInteger(end) || end <= start ||
+      end <= start ||
       (records.length === 2 && !(Number.isSafeInteger(records[1].history[0].seq) &&
         records[1].history[0].seq > start && records[1].history[0].seq < end)))
     throw new Error("Invalid event range");
@@ -186,9 +189,10 @@ export function createProvider(pins, client, authorize) {
         const access = await authorize(tx, scope, mode);
         if (access.authorized !== true || access.historyComplete !== true)
           throw new Error("Denied");
+        const end = await threadEnd(tx, scope);
         const records = [await read(tx, parent, null)];
         if (mode === "reply") records.push(await read(tx, reply, parent));
-        await checkRecords(tx, scope, scope, access, records);
+        await checkRecords(tx, scope, scope, access, records, end);
         return { challenge, records };
       },
       { isolationLevel: "RepeatableRead", timeout: 1100, maxWait: 150 },
@@ -313,6 +317,7 @@ export function createCardProvider(pins, client, authorize) {
         const access = await authorize(tx, target, mode);
         if (access.authorized !== true || access.historyComplete !== true)
           throw new Error("Denied");
+        const end = await threadEnd(tx, scope);
         let { parent, reply } = target;
         if (mode === "lookup") {
           const candidates = await tx.message.findMany({
@@ -358,7 +363,7 @@ export function createCardProvider(pins, client, authorize) {
             replyToMessageId: parent,
           }),
         ];
-        await checkRecords(tx, scope, { ...scope, parent, reply }, access, records, true);
+        await checkRecords(tx, scope, { ...scope, parent, reply }, access, records, end, true);
         return { challenge, records };
       },
       { isolationLevel: "RepeatableRead", timeout: 1100, maxWait: 150 },

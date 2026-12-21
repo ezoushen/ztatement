@@ -70,11 +70,15 @@ const direct = {
     { botId: null, memberBotId: "zozo", memberBot: { spaceId: "test", archivedAt: null }, memberUserId: "account" },
   ],
 };
+// Simulate a cold Rakazo thread context on every transaction. A scoped
+// Thread result populates it before encrypted Message blocks can be read.
+let threadContext;
 const tx = {
   thread: {
     async findUnique({ where, select }) {
       assert.deepEqual(where, { id: scope.thread, spaceId: scope.space, groupId: null });
       assert.deepEqual(select, { nextEventSeq: true });
+      threadContext = where.id;
       return { nextEventSeq: 9 };
     },
   },
@@ -90,6 +94,7 @@ const tx = {
         thread: direct,
       });
       assert.deepEqual([select, orderBy, take], [{ id: true, blocks: true }, { seq: "asc" }, 201]);
+      assert.equal(threadContext, where.threadId);
       return candidates;
     },
     async findFirst({ where, select, orderBy }) {
@@ -103,6 +108,7 @@ const tx = {
         return match ? { id: match.id } : null;
       }
       assert.ok(select.clientNonce && !select.toolHistory);
+      assert.equal(threadContext, where.threadId);
       reads.push(where.id);
       if (where.id === card.id) {
         assert.deepEqual(
@@ -146,6 +152,7 @@ const tx = {
 const client = {
   async $transaction(fn, opts) {
     assert.equal(opts.isolationLevel, "RepeatableRead");
+    threadContext = undefined;
     return fn(tx);
   },
 };
