@@ -1,10 +1,10 @@
 # Example source adapter · Rakazo
 
-[Architecture](architecture.md) · [Public fingerprints](owner-check.md) · [Operations and rollback](space-deployment.md) · [Read path decision](rakazo-read-path.md)
+[Architecture](architecture.md) · [Public fingerprints](owner-check.md) · [Operations and rollback](space-deployment.md) · [Rakazo read path](rakazo-read-path.md)
 
 The recorded adapter uses a read-only database role and a site issuer. These choices belong to the Rakazo integration. Other producers must independently establish provenance and implement the [receiver contract](receiver.md).
 
-The [Python adapter](../ztatement/adapters/rakazo/) validates the feed and committed rows behind the [source ports](adr-source-ports.md). The [host provider](../adapters/rakazo/) still owns database access and decryption.
+Run the [host provider](../adapters/rakazo/) inside the Rakazo api image. It reads and decrypts records locally. Configure the [source](source.md) to read the provider’s Unix socket. Keep database credentials and decryption keys on the provider host.
 
 ## Eligible messages
 

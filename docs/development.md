@@ -8,13 +8,13 @@
 | --- | --- |
 | [Runtime](../ztatement/runtime/) | Collect and sign receipts, deliver snapshots and maintain the receiver index. The [watcher](../ztatement/runtime/watcher_runtime.py) starts either role. |
 | [MCP](../ztatement/mcp/) | Expose the [HTTPS endpoint](../ztatement/mcp/central.py) and implement the statement protocol's MCP tools. |
-| [Source](../ztatement/source/) | Define the [ports](../ztatement/source/ports.py), bind adapter defaults and serve the authenticated relay. |
+| [Source](../ztatement/source/) | Configure the [bundled source and role labels](source.md#role-labels) and run the authenticated relay. |
 | [Approval](../ztatement/approval/) | Run the separate one-time statement and owner review flow. Both protocols use [shared signing primitives](../ztatement/statements.py). |
-| [Rakazo adapter](../adapters/rakazo/) | Provide the digest feed. The [Python adapter](../ztatement/adapters/rakazo/) interprets records, defines v1 defaults and delivers cards. The [plugin](../plugin/) contains client instructions. |
+| [Rakazo adapter](../adapters/rakazo/) | Run the host provider for the digest feed. The [Python adapter](../ztatement/adapters/rakazo/) validates records and delivers cards. The [plugin](../plugin/) contains client instructions. |
 | [Operations](../ops/) | Package, stage and launch releases. [Client tools](../ops/clients/), [host checks](../ops/checks/), the [Go edge](../ops/edge/) and the [Rakazo-host supervisor](../ops/supervisor/) ([design](supervisor.md)) have separate directories. |
 | [Tests](../tests/) | Exercise each module with [shared fixtures](../tests/support/), [end-to-end scenarios](../tests/e2e/) and [Rakazo probes](../tests/rakazo/). |
 
-Keep the package paths intact when staging a release. The [bundle allowlists](../ops/package.py) select different files for the source and receiver, and for the two [card bundles](card-authorization.md#packaging). The [staging manifest](../tests/fixtures/central-files.json) applies only to the earlier statement experiment.
+Keep the package paths intact when staging a release. The [bundle allowlists](../ops/package.py) select different files for the source and receiver, and for the two [card bundles](card-authorization.md#packaging). The [staging manifest](../tests/fixtures/central-files.json) applies only to the statement staging test.
 
 ## Start with a synthetic receipt
 
@@ -22,6 +22,7 @@ Use Python 3.13 and uv at the repository root. The default tests use temporary d
 
 ```sh
 uv sync --locked --group attestor
+.venv/bin/python -IB tests/runtime/source_ports_test.py
 .venv/bin/python -IB tests/runtime/multi_source_test.py
 .venv/bin/python -IB tests/runtime/observation_test.py
 .venv/bin/python -IB tests/runtime/runtime_test.py
