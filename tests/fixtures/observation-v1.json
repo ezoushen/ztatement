@@ -1,0 +1,35 @@
+{
+  "config": {
+    "space": "s",
+    "group": "g",
+    "thread": "t",
+    "subject": "owner",
+    "collector": "source",
+    "audience": "lab",
+    "public": "3eebd2a5897614e5451cfe52be0a743eee57bb24c4cd125b1611670ed36cda13"
+  },
+  "snapshot": {
+    "body": {
+      "destination": "d50b4614793a6370c17f3593abb3a365055c6f8082b8a192121091a428b8fa29",
+      "group": "g",
+      "thread": "t",
+      "scope": "72e04b360c9e3f77c5f9806225619555afd7d230050558c829a5bc7925fea82f",
+      "cursor": 1,
+      "issued": 1767225600,
+      "receipts": [
+        {
+          "body": {
+            "scope": "72e04b360c9e3f77c5f9806225619555afd7d230050558c829a5bc7925fea82f",
+            "messageId": "m",
+            "replyTo": "",
+            "textSha256": "c49fea7425fa7f8699897a97c159c6690267d9003bb78c53fafa8fc15c325d84",
+            "created": 1767225600,
+            "seq": 1
+          },
+          "signature": "2d2976a6a6b38a50a522890f2674f5c74e9d9f2d6f3834b4aedbb755d9a109c970217452cae8d33bc8279587ffe596e30392787cacb4b575a7fbaa34d9aa8a0c"
+        }
+      ]
+    },
+    "signature": "9cce610e41617483ae4cc6e6cdc601b371a195188b5e1ace4f30a669d4ad6d78bb431a4b0edcbe07e230cd6513ad05188f8425a6677dac69452c481730ca1d02"
+  }
+}

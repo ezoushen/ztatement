@@ -160,3 +160,24 @@ class RakazoSource:
             return reference(body) == ref and digest(body) == sid
         except (KeyError, TypeError, ValueError):
             return False
+
+
+def expected_card(scope, card_id, text, created):
+    row = {
+        "role": "bot",
+        "botId": scope["bot"],
+        "authorUserId": None,
+        "clientNonce": None,
+        "threadId": scope["conversation"],
+        "id": card_id,
+        "text": text,
+        "createdAt": created,
+        "original": True,
+        "deleted": False,
+        "replyToMessageId": None,
+    }
+    return card_body(
+        row,
+        bot=scope["bot"],
+        **{k: scope[k] for k in ("issuer", "conversation", "audience")},
+    )

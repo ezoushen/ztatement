@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.support.messages import row
-from ztatement.source.source_adapter import RakazoSource
+from ztatement.adapters.rakazo.source_adapter import RakazoSource
 from ztatement.statements import check, digest, seal, validate
 
 

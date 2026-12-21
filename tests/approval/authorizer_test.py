@@ -195,6 +195,12 @@ class TestChain:
         self.reader, self.signer, self.verify, self.run = reader, signer, verify, run
         self.after_sign, self.tamper, self.down, self.last = None, None, set(), None
         self.notified = []
+        self.notifier = self
+
+    def fits(self, text):
+        from ztatement.adapters.rakazo.cards import Webhook
+
+        return Webhook.fits(text)
 
     async def notify(self, request):
         require("notify" not in self.down)

@@ -84,7 +84,7 @@ Use the SHA-256 digest of the original UTF-8 bytes. For a reply, set `replyTo` t
 
 The demo needs no configuration. Keep live bindings and credentials outside the repository.
 
-1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The included adapter reads Rakazo events.
+1. **Source** — Select the account and conversations to observe. Keep the signing key on the source. The [source ports](docs/adr-source-ports.md) connect the collector to the included Rakazo adapter.
 2. **Receiver** — Set the audience and register each collector’s ID, account, public key, address and TLS fingerprint in `store.sources`. Configure the HTTPS hostname and certificates. Use `mcp.sourceAccess` and `mcp.toolAccess` to limit each client. See the [example binding](docs/receiver.md#example-binding).
 3. **Client** — Set the MCP URL to your receiver’s `https://<hostname>:<port>/mcp` endpoint. Store a unique bearer token in the client’s secret store and its SHA-256 digest in `mcp.auth` on the receiver.
 

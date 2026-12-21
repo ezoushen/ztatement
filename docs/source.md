@@ -2,6 +2,8 @@
 
 Each source signs observations for one account and audience and sends snapshots to the [MCP receiver](receiver.md). Deploy one instance per collector. Only the source needs the observation signing key. It opens no HTTP listener.
 
+The [source configuration](../ztatement/source/config.py) selects the bundled Python adapter at build time. Keep the standard binding below for Rakazo. See the [decision and override example](adr-source-ports.md) before changing providers or role labels.
+
 ## Supply a local feed
 
 Use a Linux host running an authorized event provider. The source image includes the watcher and publisher. The provider is a separate prerequisite because it controls account identity and access to messages. For Rakazo, review the [account and scope requirements](space-origin.md) and [group feed](../adapters/rakazo/group_port.mjs) and [host entry point](../ops/origin.mjs) before enabling access.

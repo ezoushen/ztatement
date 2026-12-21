@@ -4,6 +4,8 @@
 
 The recorded adapter uses a read-only database role and a site issuer. These choices belong to the Rakazo integration. Other producers must independently establish provenance and implement the [receiver contract](receiver.md).
 
+The [Python adapter](../ztatement/adapters/rakazo/) validates the feed and committed rows behind the [source ports](adr-source-ports.md). The [host provider](../adapters/rakazo/) still owns database access and decryption.
+
 ## Eligible messages
 
 The standing grant covers the approved account in active groups of one Space. Authorized API posts count. Bot authors, other accounts, archived groups, external threads and background helpers are excluded. A supplemental grant adds new direct messages to active shared bots and the member’s own private bots. The pinned version exposes no separate human-to-human DM route.

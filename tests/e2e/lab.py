@@ -14,7 +14,7 @@ from tests.support.harness import verifier
 from tests.support.lab_driver import Lab
 from ztatement.approval.receiver import Receiver
 from ztatement.mcp.signer_mcp import build
-from ztatement.source.source_adapter import attest, rakazo_snapshot
+from ztatement.adapters.rakazo.source_adapter import attest, rakazo_snapshot
 from ztatement.statements import Signer, digest, reference, require, seal
 
 

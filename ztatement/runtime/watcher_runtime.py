@@ -18,6 +18,7 @@ if __name__ == "__main__":
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from ztatement.source.config import roles
 from ztatement.runtime.delivery import MAX_BYTES, listener, send, snapshot, sweep
 from ztatement.runtime.observations import FRESHNESS, ID, SpaceIndex, scope
 from ztatement.runtime.space_watcher import binding, sync_group
@@ -133,7 +134,7 @@ async def clean(directory):
 
 
 def bot_tls(config, certificate, key, hostname):
-    """Use the node's web certificate only for Rakazo's named HTTPS endpoint."""
+    """Use the node's web certificate only for the named HTTPS endpoint."""
 
     config.load()
     web = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -244,7 +245,7 @@ def receiver_app(cfg):
         require(len(set(claims)) == len(claims))
     peers = endpoint["peers"]
     if "sources" not in store:
-        tls = tls | {"source": peers["rakazo"]}
+        tls = tls | {"source": peers[roles.publisher]}
     host = tls["bind"] + ":" + str(endpoint["port"])
     bot = endpoint.get("botDigest")
     if bot is not None:
@@ -261,7 +262,7 @@ def receiver_app(cfg):
         bot_host=endpoint.get("botHost"),
         bot_role=endpoint["botRole"]
         if bot is not None and "sources" in store
-        else "rakazo",
+        else roles.publisher,
         source_access=endpoint.get("sourceAccess"),
         single_source_roles=endpoint.get("singleSourceRoles"),
         hostname=endpoint.get("hostname"),

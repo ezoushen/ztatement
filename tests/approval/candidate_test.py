@@ -17,7 +17,7 @@ from tests.support.harness import connect, invoke
 from tests.support.messages import events, fixture_records, row
 from ztatement.approval.ct_signer import load_service
 from ztatement.mcp.project_verify import project_pins
-from ztatement.source.committed_source import CommittedSource, project_snapshot
+from ztatement.adapters.rakazo.committed_source import CommittedSource, project_snapshot
 from ztatement.statements import check, digest, seal
 
 

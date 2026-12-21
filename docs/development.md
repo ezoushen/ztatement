@@ -8,9 +8,9 @@
 | --- | --- |
 | [Runtime](../ztatement/runtime/) | Collect and sign receipts, deliver snapshots and maintain the receiver index. The [watcher](../ztatement/runtime/watcher_runtime.py) starts either role. |
 | [MCP](../ztatement/mcp/) | Expose the [HTTPS endpoint](../ztatement/mcp/central.py) and implement the statement protocol's MCP tools. |
-| [Source](../ztatement/source/) | Read and validate committed messages and provide the authenticated relay. |
+| [Source](../ztatement/source/) | Define the [ports](../ztatement/source/ports.py), bind adapter defaults and serve the authenticated relay. |
 | [Approval](../ztatement/approval/) | Run the separate one-time statement and owner review flow. Both protocols use [shared signing primitives](../ztatement/statements.py). |
-| [Rakazo adapter](../adapters/rakazo/) | Project source events and provide a digest feed. The [plugin](../plugin/) contains client instructions. |
+| [Rakazo adapter](../adapters/rakazo/) | Provide the digest feed. The [Python adapter](../ztatement/adapters/rakazo/) interprets records, defines v1 defaults and delivers cards. The [plugin](../plugin/) contains client instructions. |
 | [Operations](../ops/) | Package, stage and launch releases. [Client tools](../ops/clients/), [host checks](../ops/checks/), the [Go edge](../ops/edge/) and the [Rakazo-host supervisor](../ops/supervisor/) ([design](supervisor.md)) have separate directories. |
 | [Tests](../tests/) | Exercise each module with [shared fixtures](../tests/support/), [end-to-end scenarios](../tests/e2e/) and [Rakazo probes](../tests/rakazo/). |
 

@@ -101,7 +101,7 @@ Live check: the installation's protected-resource metadata lists only `mcp:use`.
 
 The card contract at this revision carries plaintext and reads live:
 
-- A statement body needs non-empty `text` (`validate` in `ztatement/statements.py`). The reply proof and the card body both carry the message text, and the reply's `parentDigest` is the digest of the card body (`ztatement/source/source_adapter.py`).
+- A statement body needs non-empty `text` (`validate` in `ztatement/statements.py`). The reply proof and the card body both carry the message text, and the reply's `parentDigest` is the digest of the card body (`ztatement/adapters/rakazo/source_adapter.py`).
 - The authorizer approves when the first direct reply's text is exactly `核准`. Any other verified first reply becomes a signed statement and rejects the request for good (`ztatement/authorizer/service.py`).
 - Every lookup and every `current` re-check reads Rakazo when it is asked (`handle_cards` in `ztatement/source/source_reader.py`). The provider accepts a reply only inside one gap-free event range that starts at the card (`adapters/rakazo/rakazo_provider.mjs`).
 - The signer accepts a proof only under the card source key (`ztatement/approval/ct_signer.py`). The authorizer checks the source's `current` answer under that key and the signer's `status` under the signer key. The authorizer holds no signing key, and `decision` returns unsigned JSON.
@@ -159,7 +159,7 @@ The authentication files the change touches changed once or twice in 30 days. Th
 - **Card path.** The card source moves here without a key. Each lookup and each `current` re-check queries Rakazo live with a fresh nonce, never the Space poll. The card source turns Rakazo's signed answer into the statement body.
 - **Card contract change.** Rakazo's signature replaces the card source key's signature as the source evidence:
   - the signer and verifier pin Rakazo's public key and check that the body matches the signed records (`ztatement/statements.py`, `ztatement/approval/ct_signer.py`, `ztatement/mcp/t3_verify.py`);
-  - the source builds bodies from Rakazo's records (`ztatement/source/source_adapter.py`, `ztatement/source/source_reader.py`);
+  - the source builds bodies from Rakazo's records (`ztatement/adapters/rakazo/source_adapter.py`, `ztatement/source/source_reader.py`);
   - the authorizer checks Rakazo's signed `current` answer (`ztatement/authorizer/service.py`).
 
   Bodies keep their plaintext. The rule that `核准` approves and any other verified first reply rejects with a signed statement does not change.

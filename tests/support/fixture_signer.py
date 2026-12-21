@@ -15,7 +15,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ztatement.mcp.signer_mcp import build
-from ztatement.source.source_adapter import RakazoSource
+from ztatement.adapters.rakazo.source_adapter import RakazoSource
 from ztatement.statements import Signer
 
 

@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime
 
-from ztatement.source.source_adapter import RakazoSource
+from .source_adapter import RakazoSource
 from ztatement.statements import digest, reference, require, seal
 
 
@@ -142,3 +142,22 @@ class CommittedSource:
             return
         finally:
             writer.close()
+
+
+def project_pair(found, parent, reply):
+    snapshot = project_snapshot(found, reply)
+    card, child = snapshot[parent][0], snapshot[reply][0]
+    require(card["replyToMessageId"] is None)
+    require(child["replyToMessageId"] == parent and child["seq"] > card["seq"])
+    return snapshot
+
+
+def project_plan(records, mid, parent, reply, expected, inspect):
+    snapshot = project_snapshot(records, mid)
+    plan = snapshot[parent][0]
+    require(plan["replyToMessageId"] is None)
+    require(plan["blocks"] == [{"kind": "text", "text": expected}])
+    if not inspect:
+        child = snapshot[reply][0]
+        require(child["replyToMessageId"] == parent and child["seq"] > plan["seq"])
+    return snapshot

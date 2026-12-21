@@ -30,6 +30,7 @@ from starlette.routing import Route
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from ztatement.source.config import roles
 from ztatement.mcp.project_verify import project_pins
 from ztatement.mcp.t3_verify import public_keys, statement_details
 from ztatement.statements import check, require
@@ -75,9 +76,13 @@ def role_server(pins, role, folder, status):
     server = Server("ztatement")
     signer, source = public_keys(pins)
     pending = {}
-    fields = {"verify_statement": (), "verify_status": ("sid", "challenge")}
-    if role == "rakazo":
-        fields.update(request_statement=(), request_revocation=("sid",))
+    capabilities = roles.capabilities(role)
+    fields = {
+        name: args for name, args in (
+            ("verify_statement", ()), ("verify_status", ("sid", "challenge")),
+            ("request_statement", ()), ("request_revocation", ("sid",)),
+        ) if name in capabilities
+    }
     descriptions = {
         "verify_statement": "Check the single published statement. Use verify_status for the final result.",
         "verify_status": "Check a fresh challenge. An active statement never grants execution.",
@@ -164,7 +169,7 @@ def role_server(pins, role, folder, status):
 
 VERIFY = "verify_observation"
 # The authorizer's two roles and the pair of tools each one serves.
-CARD_SIDES = {"zloop": ("open", "decision"), "zozo": ("card", "submit")}
+CARD_SIDES = roles.card_sides
 
 
 def card_side(tools):
@@ -190,8 +195,8 @@ class CardBackend:
         self.path, self.side = path, side
         # The authorizer's own wording when it cannot answer, and for a tool outside the role's pair:
         # zloop reads codes, the card bot DENIED.
-        self.failure = "unavailable" if side == "zloop" else "DENIED"
-        self.refusal = "invalid_arguments" if side == "zloop" else "DENIED"
+        self.failure = "unavailable" if side == roles.requester else "DENIED"
+        self.refusal = "invalid_arguments" if side == roles.requester else "DENIED"
 
     async def rpc(self, method, params):
         packet = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
@@ -286,7 +291,7 @@ def build(
     peers=None,
     bot=None,
     bot_host=None,
-    bot_role="rakazo",
+    bot_role=roles.publisher,
     source_access=None,
     single_source_roles=None,
     hostname=None,
@@ -327,14 +332,14 @@ def build(
         require(
             single_source_roles is None
             and source_access is None
-            and set(auth) in ({"rakazo", "t3"}, {"rakazo", "t3", "grok"})
+            and set(auth) in ({roles.publisher, roles.client}, {roles.publisher, roles.client, roles.guest})
         )
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in auth.values()))
     if peers is not None:
         require(set(peers) == set(auth))
         if not multi:
-            require(peers["t3"] != peers["rakazo"])
-            require(peers.get("grok", peers["rakazo"]) == peers["rakazo"])
+            require(peers[roles.client] != peers[roles.publisher])
+            require(peers.get(roles.guest, peers[roles.publisher]) == peers[roles.publisher])
         local = ip_address(host.rsplit(":", 1)[0])
         networks = ["127.0.0.0/8"] if local.is_loopback else ["100.64.0.0/10"]
         addresses = list(peers.values())
@@ -369,7 +374,7 @@ def build(
     if bot is not None:
         require(observations is not None and peers is not None)
         require(re.fullmatch("[a-f0-9]{64}", bot) and bot not in auth.values())
-        require(bot_role in auth and (multi or bot_role == "rakazo"))
+        require(bot_role in auth and (multi or bot_role == roles.publisher))
         require(valid_hostname(bot_host))
         clients[f"{bot_host}:{host.rsplit(':', 1)[1]}".encode()] = {bot_role: bot}
 
@@ -394,7 +399,7 @@ def build(
         return card_server(local, CardBackend(card_backend, sides[role]), allow_verify)
 
     # zloop's interface allows POST only: a GET would hold an idle event stream open.
-    posts_only = {role for role, side in sides.items() if side == "zloop"}
+    posts_only = {role for role, side in sides.items() if side == roles.requester}
     managers = {
         role: StreamableHTTPSessionManager(
             role_app(role),
