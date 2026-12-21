@@ -119,6 +119,13 @@ async def exercise(root, shared=False):
         with check.assertRaises(ValueError):
             receiver_app(cfg | {"mcp": endpoint | bad})
 
+    for invalid in (["unknown"], ["alpha", "alpha"], "alpha"):
+        with check.assertRaises(ValueError):
+            receiver_app(cfg | {"mcp": endpoint | {"claimSources": invalid}})
+    if shared:
+        endpoint["claimSources"] = ["alpha"]
+        feeds["alpha"]["claimMcp"] = True
+
     async def push(name, data):
         await send(feeds[name] | {"port": tls["port"]}, data)
 
@@ -131,6 +138,9 @@ async def exercise(root, shared=False):
             assert response.status_code == 401
 
     alpha, beta = signed("alpha"), signed("beta")
+    for invalid in ({"claimMcp": "true"}, {"claimMcp": True}):
+        with check.assertRaises(ValueError):
+            await send(invalid, alpha)
     async with running(root, cfg):
         with check.assertRaises((ssl.SSLError, ConnectionError)):
             await asyncio.open_connection(
@@ -160,7 +170,52 @@ async def exercise(root, shared=False):
             source_tls = ssl.create_default_context(cafile=tls["serverCert"])
             source_tls.load_cert_chain(feeds["alpha"]["cert"], feeds["alpha"]["key"])
             async with httpx.AsyncClient(verify=source_tls, trust_env=False) as http:
-                assert (await http.post(url, json={})).status_code == 401
+                assert (
+                    await http.post(
+                        url,
+                        json={},
+                        headers={"Authorization": "Bearer " + tokens["editor"]},
+                    )
+                ).status_code == 403
+                assert (await http.post(uploads, json=alpha)).status_code == 403
+
+                async def rpc(method, params):
+                    response = await http.post(
+                        url,
+                        headers={"Accept": "application/json, text/event-stream"},
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": method,
+                            "params": params,
+                        },
+                    )
+                    return response.json()["result"]
+
+                listed = await rpc("tools/list", {})
+                assert [tool["name"] for tool in listed["tools"]] == ["sign_claim"]
+                for name in ("verify_observation", "decision", "submit"):
+                    assert (await rpc("tools/call", {"name": name, "arguments": {}}))[
+                        "isError"
+                    ]
+                for args in (
+                    {"text": "approve"},
+                    {"snapshot": alpha, "source": "beta"},
+                ):
+                    assert (
+                        await rpc(
+                            "tools/call", {"name": "sign_claim", "arguments": args}
+                        )
+                    )["isError"]
+                assert (
+                    await http.post(
+                        url, json=alpha, headers={"Origin": "https://other.invalid"}
+                    )
+                ).status_code == 403
+            source_tls = ssl.create_default_context(cafile=tls["serverCert"])
+            source_tls.load_cert_chain(feeds["beta"]["cert"], feeds["beta"]["key"])
+            async with httpx.AsyncClient(verify=source_tls, trust_env=False) as http:
+                assert (await http.post(url, json=beta)).status_code == 403
                 assert (
                     await http.post(
                         uploads, json=alpha, headers={"Host": "wrong.invalid"}
@@ -194,6 +249,7 @@ async def exercise(root, shared=False):
             assert not (await idle.list_tools()).tools
             await invoke(idle, TOOL, deny=True, source="alpha", **query)
             await invoke(editor, "sign", deny=True, **query)
+            await invoke(editor, "sign_claim", deny=True, snapshot=alpha)
             await invoke(assistant, TOOL, deny=True, **query)
             await push("beta", beta)
             assert (await invoke(analyst, TOOL, source="alpha", **query))[

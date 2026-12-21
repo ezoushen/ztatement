@@ -157,6 +157,39 @@ def sweep(cfg, now):
             db.execute("DELETE FROM receipts WHERE expiry<=?", (now,))
 
 
+def post_claim(connection, data, expected, headers):
+    """Call the stateless MCP front over the already pinned mTLS connection."""
+    from ztatement.runtime import rotation
+
+    arguments = {"snapshot": json.loads(data)}
+    if rotation.ACK in headers:
+        arguments["ack"] = headers[rotation.ACK]
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "sign_claim", "arguments": arguments},
+    }
+    connection.request(
+        "POST",
+        "/mcp",
+        json.dumps(call, separators=(",", ":")).encode(),
+        {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    with connection.getresponse() as response:
+        require(response.status == 200)
+        reply = json.loads(response.read(16384))
+        require(reply.get("id") == 1 and "result" in reply)
+        result = reply["result"]
+        require(result.get("isError") is False)
+        receipt = json.loads(result["content"][0]["text"])
+        require(receipt["digest"].encode() == expected)
+        return receipt.get(rotation.OFFER)
+
+
 def post_snapshot(config, data, expected):
     context = tls(config, False)
     # The operator may supply just the pinned HTTPS leaf as the trust anchor.
@@ -177,6 +210,11 @@ def post_snapshot(config, data, expected):
         cert = connection.sock.getpeercert(binary_form=True)
         connected = sha256(cert).hexdigest()
         require(connected in pins)
+        if config.get("claimMcp") is True:
+            offer = post_claim(connection, data, expected, headers)
+            if "rotationState" in config:
+                rotation.receive(config, state, pins, connected, offer)
+            return
         connection.request("POST", "/messages", data, headers)
         with connection.getresponse() as response:
             require(response.status == 200 and response.read(65) == expected)
@@ -187,6 +225,9 @@ def post_snapshot(config, data, expected):
 
 
 async def send(config, envelope):
+    require(type(config.get("claimMcp", False)) is bool)
+    if config.get("claimMcp"):
+        require(config.get("delivery") == "https")
     data = json.dumps(envelope, separators=(",", ":")).encode()
     require(len(data) <= MAX_BYTES)
     if "delivery" in config:

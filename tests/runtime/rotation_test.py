@@ -24,7 +24,7 @@ from ztatement.runtime.delivery import send
 check = TestCase()
 
 
-async def exercise(tmp):
+async def exercise(tmp, claims=False):
     store, tls, feeds, _, signed = fixture(tmp)
     del store["sources"]["beta"]
     # The server still needs only the active collector's client certificate.
@@ -48,6 +48,7 @@ async def exercise(tmp):
         "tls": tls,
         "mcp": {
             "hostname": HOST,
+            "claimSources": ["alpha"] if claims else [],
             "port": port,
             "allGroups": True,
             "auth": {"test": "1" * 64},
@@ -64,6 +65,7 @@ async def exercise(tmp):
     state = tmp / "state.json"
     feed = feeds["alpha"] | {
         "delivery": "https",
+        "claimMcp": claims,
         "host": HOST,
         "port": port,
         "ca": str(a / "server.pem"),
@@ -178,6 +180,11 @@ if __name__ == "__main__":
     ):
         tmp = Path(directory)
         asyncio.run(exercise(tmp))
+        with (
+            TemporaryDirectory() as directory2,
+            patch.dict(os.environ, STATE_DIRECTORY=directory2),
+        ):
+            asyncio.run(exercise(Path(directory2), True))
         with patch.multiple(
             renew, CONFIG=tmp, PENDING=tmp / "pending", OFFER=tmp / "offer"
         ):

@@ -200,6 +200,7 @@ def receiver_app(cfg):
                 "singleSourceRoles",
                 "toolAccess",
                 "expiresAt",
+                "claimSources",
                 "cardBackend",
             }
         )
@@ -235,6 +236,12 @@ def receiver_app(cfg):
             "replica": True,
         }
         bound["db"] = str(Path(store["directory"]) / (scope(bound) + ".db"))
+    claims = endpoint.get("claimSources", [])
+    require(isinstance(claims, list))
+    if claims:
+        require(tls.get("delivery") == "https")
+        require(all(isinstance(c, str) and c in store["sources"] for c in claims))
+        require(len(set(claims)) == len(claims))
     peers = endpoint["peers"]
     if "sources" not in store:
         tls = tls | {"source": peers["rakazo"]}
@@ -261,6 +268,8 @@ def receiver_app(cfg):
         tool_access=endpoint.get("toolAccess"),
         expires_at=endpoint.get("expiresAt", {}) if "hostname" in endpoint else None,
         card_backend=endpoint.get("cardBackend"),
+        claim_sources=[store["sources"][c] for c in claims],
+        rotation_dir=tls.get("rotationDirectory"),
     )
     return app, store, tls
 
