@@ -11,6 +11,9 @@ import { project, tenantSource } from "../../adapters/rakazo/group_source.mjs";
 import { envelopeId, delegatedReader } from "../../adapters/rakazo/group_origin.mjs";
 import { matchReference } from "../../adapters/rakazo/reference_check.mjs";
 
+import { cardAuthorize } from "../../adapters/rakazo/card_origin.mjs";
+import { startProvider, createCardProvider } from "../../adapters/rakazo/rakazo_provider.mjs";
+
 const [db, addr, python] = process.argv.slice(2);
 assert(/^127\.0\.0\.1:[0-9]+$/.test(addr));
 const { Client } = createRequire(db + "/package.json")("pg");
@@ -522,6 +525,57 @@ try {
     });
   }
   console.log("PASS pinned Rakazo private member and shared Bot send, encrypted projection, cutoff and original grant denial");
+  // Use the real Prisma validator and an empty reader key ring for a DM.
+  const scope = { space: "s", subject: "person", bot: "b", thread: "direct", group: null };
+  const cardText = "fixture card";
+  const threadId = scope.thread;
+  await write(async (tx) => {
+    const blocks = [{ kind: "text", text: cardText }];
+    await tx.message.create({
+      data: { id: "card", threadId, seq: 1, role: "bot", botId: "b", blocks },
+    });
+    await tx.event.create({
+      data: {
+        spaceId: "s", threadId, botId: "b", seq: 1, type: "thread.message.created",
+        payload: { messageId: "card", role: "bot", seq: 1, blocks },
+      },
+    });
+    await tx.thread.update({
+      where: { id: threadId }, data: { nextEventSeq: 2, nextMessageSeq: 2 },
+    });
+  });
+  const chat = { kind: "bot", threadId, botId: "b", bot: { thread: { memberUserId: "person" } } };
+  await runAsTenant(actor, () => sendThreadMessage(deps, actor, chat, {
+    text: "核准", replyToMessageId: "card", clientNonce: "54ce24bd-7208-42ce-a02b-ed7fbce2fcb8",
+  }));
+  const cold = connect(url("fixture_reader", pwd), provider);
+  const authorize = cardAuthorize({
+    grant: { space: "s", subject: "person", reader: "fixture_reader" }, check() {},
+  }, scope);
+  const path = folder + "/card.sock";
+  const mask = process.umask(0o077);
+  const server = await runAsTenant(actor, () =>
+    startProvider(path, scope, cold, authorize, createCardProvider),
+  );
+  process.umask(mask);
+  try {
+    const before = Math.floor(Date.now() / 1000) + 60;
+    const digest = createHash("sha256").update(cardText).digest("hex");
+    const challenge = randomBytes(32).toString("hex");
+    const socket = createConnection(path);
+    socket.write(JSON.stringify({
+      scope, mode: "lookup", challenge, locator: { digest, after: before - 600, before },
+    }) + "\n");
+    let raw = "";
+    for await (const chunk of socket) raw += chunk;
+    assert(raw, "cold DM lookup returned no records");
+    const found = JSON.parse(raw);
+    assert.equal(found.challenge, challenge);
+    assert.deepEqual(found.records.map(r => r.message.blocks[0].text), [cardText, "核准"]);
+  } finally {
+    server.close();
+  }
+  console.log("PASS cold encrypted DM card and first reply through restricted Prisma reader");
   await admin.query('UPDATE spaces SET "pausedAt"=now()');
   await assert.rejects(runAsTenant(actor, () => project(src, query)));
   console.log(

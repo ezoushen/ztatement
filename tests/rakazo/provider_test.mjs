@@ -51,7 +51,7 @@ let allowed = true,
   reads = 0;
 const tx = {
   thread: {
-    async findUnique({where,select}) {
+    async findFirst({where,select}) {
       assert.deepEqual(where,{id:scope.thread,spaceId:scope.space,groupId:scope.group});
       assert.deepEqual(select,{nextEventSeq:true});
       return {nextEventSeq:9};

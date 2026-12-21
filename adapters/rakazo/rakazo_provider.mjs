@@ -83,7 +83,8 @@ async function readRecord(tx, scope, id, author) {
 // Read the scoped Thread before encrypted messages. Rakazo uses the Thread
 // result to populate its parent context, which can expire between requests.
 async function threadEnd(tx, { space, group, thread }) {
-  const head = await tx.thread.findUnique({
+  // The id is unique. Prisma only accepts a null DM groupId in a filter.
+  const head = await tx.thread.findFirst({
     where: { id: thread, spaceId: space, groupId: group },
     select: { nextEventSeq: true },
   });
