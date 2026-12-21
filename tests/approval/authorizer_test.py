@@ -42,7 +42,7 @@ from tests.support.sources import fixture
 from ztatement.approval.ct_signer import AccountOnlySigner, load_service
 from ztatement.authorizer.server import Chain, build
 from ztatement.authorizer.service import Authorizer, Denied, card_text
-from ztatement.runtime.watcher_runtime import receiver_app
+from ztatement.runtime.watcher_runtime import publish, receiver_app
 from ztatement.source.source_reader import AUDIENCE, handle
 from ztatement.source.source_relay import serve_current, serve_source
 from ztatement.statements import Signer, check, digest, require, seal
@@ -985,7 +985,12 @@ async def socket_app(app, path):
 async def front(root, tokens, backend):
     """The receiver's MCP front with one role per token: zloop's pair, the card bot's verify tool and
     pair, and a verify-only client. It reaches the authorizer through `backend`."""
-    store, tls, _, _, _ = fixture(root)
+    store, tls, feeds, _, _ = fixture(root)
+    key = Ed25519PrivateKey.generate()
+    identity = store["sources"]["alpha"]
+    identity.update(
+        space=SPACE, subject=SUBJECT, public=key.public_key().public_bytes_raw().hex()
+    )
     web = root / "web"
     web.mkdir()
     certificate(web, dns=FRONT)
@@ -993,7 +998,9 @@ async def front(root, tokens, backend):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
+    tls.update(delivery="https", port=port)
     endpoint = {
+        "claimSources": ["alpha"],
         "hostname": FRONT,
         "port": port,
         "allGroups": True,
@@ -1033,8 +1040,75 @@ async def front(root, tokens, backend):
         pass
     app, _, _ = receiver_app(cfg)
     trust = ssl.create_default_context(cafile=str(web / "server.pem"))
-    async with https(web, app, sock):
-        yield f"https://{FRONT}:{port}/mcp", trust
+    feed = feeds["alpha"] | {
+        "delivery": "https",
+        "claimMcp": True,
+        "host": FRONT,
+        "port": port,
+        "ca": tls["serverCert"],
+        "direct": True,
+        "peer": sha256(
+            ssl.PEM_cert_to_DER_cert(Path(tls["serverCert"]).read_text())
+        ).hexdigest(),
+    }
+
+    async def observe(row):
+        # Synthetic read-only origin output for the same committed direct reply.
+        now = int(time.time())
+        directory = root / "sidecar"
+        directory.mkdir()
+        cfg = {
+            "store": identity
+            | {
+                "collector": "alpha",
+                "audience": store["audience"],
+                "digestFeed": True,
+                "directory": str(directory),
+                "activatedAt": now - 60,
+            },
+            "tls": feed,
+        }
+        group = {
+            "spaceId": SPACE,
+            "memberUserId": None,
+            "botId": None,
+            "groupId": "dm_" + "a" * 64,
+            "threadId": THREAD,
+            "threadCreatedAt": now - 120,
+            "directFrom": now - 30,
+            "cursor": row["seq"],
+        }
+        query = {
+            "messageId": row["id"],
+            "replyTo": row["replyToMessageId"],
+            "textSha256": sha256(row["blocks"][0]["text"].encode()).hexdigest(),
+        }
+        event = {
+            "type": "thread.message.created",
+            "seq": row["seq"],
+            "createdAt": row["createdAt"],
+            "spaceId": SPACE,
+            "threadId": row["threadId"],
+            "payload": {
+                "author": {"id": row["authorUserId"]},
+                "role": row["role"],
+                "replyToMessageId": query["replyTo"],
+                "messageId": row["id"],
+                "textSha256": query["textSha256"],
+            },
+        }
+
+        def read(request):
+            if request["op"] == "groups":
+                return [group]
+            assert request["op"] == "batch" and request["thread"] == THREAD
+            return {"cursor": row["seq"], "events": [event]}
+
+        await publish(cfg, key, read, {})
+        return query | {"source": "alpha"}
+
+    async with https(web, app, sock, client_ca=tls["ca"]):
+        yield f"https://{FRONT}:{port}/mcp", trust, observe
 
 
 async def production(root):
@@ -1066,7 +1140,7 @@ async def production(root):
     async with (
         unix(root / "host.sock", provider(world)),
         await serve_source(sides["source"]) as remote,
-        front(root / "front", tokens, backend) as (url, trust),
+        front(root / "front", tokens, backend) as (url, trust, observe),
     ):
         port = remote.sockets[0].getsockname()[1]
         relay = sides["receiver"] | {"host": "127.0.0.1", "port": port}
@@ -1138,7 +1212,7 @@ async def production(root):
                         assert result.content[0].text.startswith(
                             "Input validation error"
                         )
-                        await roles(zloop, zozo, world, hooks, secret)
+                        await roles(zloop, zozo, world, hooks, secret, t3, observe)
                 # The authorizer is gone: its tools leave the lists, and calls fail as its own would.
                 async with (
                     client(url, tokens["zloop"], trust) as zloop,
@@ -1257,7 +1331,7 @@ async def wire(http, url, token):
         assert (await http.request(method, url, headers=headers)).status_code == 405
 
 
-async def roles(zloop, zozo, world, hooks, secret):
+async def roles(zloop, zozo, world, hooks, secret, t3, observe):
     async def tools(session):
         return {t.name for t in (await session.list_tools()).tools}
 
@@ -1313,6 +1387,20 @@ async def roles(zloop, zozo, world, hooks, secret):
         "decision"
     ] == "pending"
     world.post("msg-1", "核准", int(time.time()), parent="card-1")
+    query = await observe(world.records["msg-1"]["message"])
+    proof = await call(t3, "verify_observation", **query)
+    assert proof["observed"] and proof["origin"] == "account-only"
+    assert not proof["humanPresenceProved"] and not proof["executionGranted"]
+    assert (await call(zloop, "decision", request=rid, **fields))[
+        "decision"
+    ] == "pending"
+    assert (
+        await call(t3, "verify_observation", False, **(query | {"replyTo": "wrong"}))
+        == "DENIED"
+    )
+    print(
+        "PASS synthetic DM -> local signature -> sign_claim -> verify_observation -> still pending"
+    )
     assert await call(zozo, "submit", False, request=rid, card=text + " ") == "DENIED"
     assert await call(zozo, "submit", request=rid, card=text) == {
         "state": "approved",

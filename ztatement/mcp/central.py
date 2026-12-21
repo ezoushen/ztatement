@@ -293,6 +293,8 @@ def build(
     tool_access=None,
     expires_at=None,
     card_backend=None,
+    claim_sources=(),
+    rotation_dir=None,
 ):
     if observations is not None:
         from ztatement.runtime.observations import server
@@ -403,10 +405,26 @@ def build(
         for role in auth
     }
 
+    publishers = {}
+    if claim_sources:
+        from ztatement.runtime.delivery import MAX_BYTES
+        from ztatement.runtime.messages import claim_server
+
+        require(hostname is not None)
+        for source in claim_sources:
+            publishers[source["peer"], source["address"]] = (
+                StreamableHTTPSessionManager(
+                    claim_server(source, rotation_dir),
+                    stateless=True,
+                    json_response=True,
+                    max_request_body_size=MAX_BYTES + 1024,
+                )
+            )
+
     @asynccontextmanager
     async def lifespan(app):
         async with AsyncExitStack() as stack:
-            for manager in managers.values():
+            for manager in (*managers.values(), *publishers.values()):
                 await stack.enter_async_context(manager.run())
             yield
 
@@ -419,6 +437,21 @@ def build(
 
             tokens = values(b"authorization")
             hosts = values(b"host")
+            pin = scope.get("state", {}).get("source_pin")
+            if publishers and pin:
+                client = scope.get("client")
+                publisher = client and publishers.get((pin, client[0]))
+                if (
+                    publisher
+                    and scope["scheme"] == "https"
+                    and hosts == [host.encode()]
+                    and scope["method"] == "POST"
+                    and not scope["query_string"]
+                    and not tokens
+                    and not values(b"origin")
+                ):
+                    return await publisher.handle_request(scope, receive, send)
+                return await Response(status_code=403)(scope, receive, send)
             if (
                 scope["scheme"] == "https"
                 and len(hosts) == 1

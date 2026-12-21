@@ -57,6 +57,16 @@ The watcher polls every 15 seconds. Health requires a successful poll within 90 
 
 Use `docker compose stop source` to stop collection. Preserve the `source-state` volume for cursor continuity. Stopping collection does not immediately revoke still-fresh snapshots.
 
+## Publish claims over MCP
+
+On a shared HTTPS connection set `tls.claimMcp` to `true` and include this collector in the [receiver's claim list](receiver.md#shared-https-delivery). Leave the existing feed, signing key, audience, mTLS identity and renewal settings in place. This is an operator setting. Do not add a bearer token or expose the key to an agent.
+
+The sidecar signs eligible account messages locally. Each receipt binds the source, account, audience, Space and conversation through its scope digest, plus the message ID, parent, exact UTF-8 text digest, sequence and creation time. A signed snapshot carries the current receipts, issue time and cursor. The stateless `sign_claim` call registers that snapshot and checks its returned digest. It never accepts arbitrary text for remote signing. The same 4 MiB snapshot limit, replay checks, invalidations and 14-day lifetime apply. Certificate renewal uses the same offer and acknowledgement over the tool exchange.
+
+`verify_observation` proves only an account observation. A bot cannot originate a user receipt. API activity under the account cannot establish physical presence. [Card authorization](card-authorization.md) independently checks the request, first direct reply, freshness and live status before a single use. A successful observation leaves a pending request pending.
+
+Switch both bindings together and restart only the receiver and publishing source. A mismatched pair stops delivery until corrected. Verify a fresh observation, a changed digest rejection and the absence of signing tools for a query client. Roll back both releases and bindings together, keeping the replay database and current pins.
+
 ## Automatic receiver pins
 
 For [coordinated renewal](receiver.md#automatic-https-renewal-on-linux), enable `tls.rotation` on the systemd source with the exact initial receiver leaf in `peer.pem` and its SHA-256 in `tls.peer`. Preserve both as the bootstrap binding. The current pinned HTTPS channel authorizes a successor with the same hostname and a later expiry. The source saves at most two leaves in `receiver-pins.json` in its private state directory and acknowledges the offer on a later signed upload. After commit it accepts only the new fingerprint.

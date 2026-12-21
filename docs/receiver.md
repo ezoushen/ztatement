@@ -22,7 +22,8 @@ The receiver requires TLS 1.3 by default, the configured DNS name in SNI and the
 Set `tls.delivery` to `"https"` on both hosts and set the receiver’s `tls.port` and `mcp.port` to the same port, typically 443. Keep `tls.direct` enabled. The receiver uses `tls.serverCert` and `tls.serverKey` for both routes and `tls.ca` for source certificates. It must see the original peer address and terminate TLS itself. Allow only the intended peers to reach the listener. A non-root process may need permission to bind a low port.
 
 - `POST /messages` accepts a signed JSON snapshot up to 4 MiB over TLS 1.3. The source must present a trusted certificate matching the registered fingerprint and address. The response contains the digest of the accepted envelope.
-- `/mcp` requires the client's bearer token and registered address. TLS 1.2 compatibility, when enabled, applies only to MCP requests. A bearer token cannot authorize delivery.
+- Bearer clients on `/mcp` require their registered address and role. Only these clients can use TLS 1.2 compatibility. A bearer token cannot authorize delivery.
+- To move one registered sidecar to `POST /mcp`, set `mcp.claimSources` to an array of collector IDs such as `["alpha"]` and enable [MCP publication](source.md#publish-claims-over-mcp) on each selected source. The default is an empty array. Each selected certificate can use only `sign_claim` and loses access to `/messages`. Other registered sources continue to use `/messages`. Removing a name restores legacy delivery. To revoke publication entirely remove the source registration and certificate as described below.
 
 Configure the [source](source.md#shared-https-delivery) before switching. Test a fresh delivery and a known message through MCP before retiring the old configuration. To roll back, restore both bindings, certificate files and client URLs together.
 

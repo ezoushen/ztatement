@@ -3,6 +3,7 @@
 import asyncio
 import datetime as dt
 import ipaddress
+import ssl
 from contextlib import asynccontextmanager
 
 import httpx
@@ -66,7 +67,7 @@ async def client(url, token, trust):
 
 
 @asynccontextmanager
-async def https(root, app, sock):
+async def https(root, app, sock, *, client_ca=None):
     config = uvicorn.Config(
         app,
         ssl_certfile=str(root / "server.pem"),
@@ -76,6 +77,12 @@ async def https(root, app, sock):
         proxy_headers=False,
         ws="none",
     )
+    if client_ca:
+        from ztatement.runtime.messages import PeerProtocol
+
+        config.http = PeerProtocol
+        config.ssl_ca_certs = client_ca
+        config.ssl_cert_reqs = ssl.CERT_OPTIONAL
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve(sockets=[sock]))
     try:
