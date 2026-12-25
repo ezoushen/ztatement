@@ -378,7 +378,9 @@ try {
   // A card asked as a question: the picked option is the account's answer.
   const question = (status, more = {}) => ({
     kind: "ask",
-    text: plain.text,
+    text: plain.text.split("\n")[0],
+    detail: plain.text,
+    detailFormat: "text",
     status,
     actions: [{ id: "choice-1", label: "核准" }, { id: "choice-2", label: "拒絕" }],
     ...more,
@@ -443,7 +445,8 @@ try {
       asked = question("pending", { actions });
       answered = question("answered", { actions, answer: "choice-1" });
     },
-    "a question with details": () => ((asked = question("pending", { detail: "x" })), (answered = question("answered", { detail: "x", answer: "choice-1" }))),
+    "another question over the card": () => ((asked = question("pending", { text: "x" })), (answered = question("answered", { text: "x", answer: "choice-1" }))),
+    "a card shown as Markdown": () => ((asked = question("pending", { detailMarkdown: true })), (answered = question("answered", { detailMarkdown: true, answer: "choice-1" }))),
     "a question changed by its answer": () => (answered = question("answered", { answer: "choice-1", multiple: true })),
     "a question that was posted answered": () => (asked = good),
   };

@@ -57,11 +57,12 @@ TOOLS = {
     },
     roles.responder: {
         "card": (
-            "Get the exact card text to post with message_user.",
+            "Get the exact card text. Ask it with ask_user: question is its first line, detail is the whole "
+            "text unchanged, options are 核准 and 拒絕 in that order. Do not also post it.",
             {"request": REQUEST},
         ),
         "submit": (
-            "After the owner replies to the card, copy its text back. Grants nothing by itself.",
+            "After the owner picks an option or replies to the card, copy its text back. Grants nothing by itself.",
             {"request": REQUEST, "card": {"type": "string", "maxLength": 4096}},
         ),
     },

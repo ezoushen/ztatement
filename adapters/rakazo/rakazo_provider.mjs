@@ -304,12 +304,14 @@ function serve(respond) {
 const ID = /^[A-Za-z0-9_-]{1,192}$/;
 const LOOKUP_LIMIT = 200;
 
-// SHA-256 of a message's only text or question block, or null for any other block shape.
+// SHA-256 of the card text in a message's only block, or null for any other block shape. Rakazo
+// limits a question to 240 characters, so a card asked as a question holds its text in the detail.
 function cardDigest(blocks) {
   if (!Array.isArray(blocks) || blocks.length !== 1) return null;
   const [block] = blocks;
-  if (!["text", "ask"].includes(block?.kind) || typeof block.text !== "string") return null;
-  return createHash("sha256").update(block.text, "utf8").digest("hex");
+  const text = { text: block?.text, ask: block?.detail }[block?.kind];
+  if (typeof text !== "string") return null;
+  return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
 // Card mode: one long-lived host process, scoped to one thread, bot and account. The thread is a group

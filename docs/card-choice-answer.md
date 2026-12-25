@@ -24,9 +24,12 @@ The origin stays `account-only` because the authorizer accepts no other. **Only 
 
 Call `ask_user` with exactly:
 
-- the question: the text from `card`, unchanged
-- the options `核准` and `拒絕`, in that order
-- no `detail` and no multiple choice
+- `question`: the first line of the text from `card`
+- `detail`: the whole text, unchanged
+- `options`: `核准` and `拒絕`, in that order
+- no `multiple` and no `detail_markdown`
+
+The card text goes into `detail` because Rakazo refuses a question over 240 characters, and every card is longer.
 
 The pick resumes the same run, which then calls `submit` as today. Any other wording or option is refused.
 
@@ -40,7 +43,7 @@ This is an inference from Rakazo's check, not a record of who acted. For it, the
 
 A pick is accepted only when all of these hold. They are checked again at `decision`.
 
-1. The card is a root message of the designated bot in the bound thread and request window. Its only block is an `ask` block with the authorizer's exact text.
+1. The card is a root message of the designated bot in the bound thread and request window. Its only block is an `ask` block with the authorizer's exact text as detail and that text's first line as question.
 2. It was asked with exactly the two options above. Rakazo numbers options by position, so this stops a bot from swapping the labels.
 3. The card has one created event and one updated event. The update changes only `status` and `answer`, and equals the stored card.
 4. `answer` is one of the two option ids. Typed, spoken, expired, dismissed and multiple answers are refused.
@@ -66,10 +69,10 @@ Every other failure still reads `DENIED`.
 |---|---|
 | Another client or automation signed in as the owner picks the option. This now reaches merges. | Not detectable. A typed reply sent through the API is marked and refused; a pick has no such mark. |
 | A Rakazo release lets someone other than the run's user answer. | Not detected. The message canary does not cover questions, so check `answerRunInput` before moving to a new Rakazo release. |
-| Rakazo changes the block's shape, or shortens the question. | The pick is refused. Typed replies keep working. |
+| Rakazo changes the block's shape, or shortens the detail. | The pick is refused. Typed replies keep working. |
 
 ## Before use
 
 1. Release the provider and the card supervisor together. An older provider refuses a login that can read the `runs` columns, which would also stop typed replies.
-2. Change the bot's card routine to `ask_user`, as above. The `card` tool's description still names `message_user`.
+2. Change the bot's card routine to `ask_user`, as above.
 3. Approve and refuse one real test card each before a gate relies on it.

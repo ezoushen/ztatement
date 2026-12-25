@@ -171,8 +171,10 @@ def project_choice(records, parent, reply):
     (asked,) = created["payload"]["blocks"]
     options = {f"choice-{n}": label for n, label in enumerate(CHOICES, 1)}
     actions = [{"id": k, "label": label} for k, label in options.items()]
-    require(type(asked["text"]) is str)
-    question = {"kind": "ask", "text": asked["text"]}
+    # Rakazo limits a question to 240 characters: it is the card's first line, over the whole card.
+    text = asked["detail"]
+    require(type(text) is str)
+    question = {"kind": "ask", "text": text.split("\n")[0], "detail": text, "detailFormat": "text"}
     require(asked == question | {"status": "pending", "actions": actions})
     (answered,) = row["blocks"]
     option = answered["answer"]
@@ -185,7 +187,7 @@ def project_choice(records, parent, reply):
     payload = picked["payload"]
     require(payload["messageId"] == parent and payload["role"] == "bot")
     require(payload["blocks"] == row["blocks"])
-    blocks = [{"kind": "text", "text": asked["text"]}]
+    blocks = [{"kind": "text", "text": text}]
     created = created | {"payload": created["payload"] | {"blocks": blocks}}
     return {
         parent: (row | {"blocks": blocks}, [created]),
