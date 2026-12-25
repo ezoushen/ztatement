@@ -171,7 +171,10 @@ class World:
             for n, label in enumerate(("核准", "拒絕"), 1)
         ]
         text = entry["message"]["blocks"][0]["text"]
-        asked = {"kind": "ask", "text": text, "status": "pending", "actions": actions}
+        title = text.split("\n")[0]
+        assert len(title) <= 240 < len(text), "Rakazo refuses a longer question"
+        asked = {"kind": "ask", "text": title, "detail": text, "detailFormat": "text"}
+        asked |= {"status": "pending", "actions": actions}
         answered = [asked | {"status": "answered", "answer": option}]
         entry["message"]["blocks"] = answered
         created["payload"]["blocks"] = [asked]
@@ -198,7 +201,7 @@ class World:
             r for r in rows
             if (r["role"], r["authorUserId"], r["replyToMessageId"]) == ("bot", None, None) and r["botId"] in self.bots
             and after <= datetime.fromisoformat(r["createdAt"]).timestamp() < before
-            and sha256(r["blocks"][0]["text"].encode()).hexdigest() == digest
+            and sha256(r["blocks"][0].get("detail", r["blocks"][0]["text"]).encode()).hexdigest() == digest
         ]  # fmt: skip
         if len(cards) != 1:
             return None if cards else "no_card"
