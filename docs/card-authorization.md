@@ -56,6 +56,7 @@ Clients see one MCP endpoint: the receiver's `https://<receiver name>/mcp`. The 
 
 - **Card text:** `submit` must carry exactly the service's own card text for the request. The source must find exactly one root card from the bot with that text inside `[issued_at, expires_at)`.
 - **First direct reply:** only the first direct reply to that card counts, whoever wrote it. If it is not the owner's plain UI reply (another account, the bot, an API post, a picked quote, edited or deleted), the request can no longer be approved. Later replies, other quotes and other messages never count.
+- **Picked option:** a card asked with `ask_user` is answered by the picked option instead of a reply, under the rules in [Approve a card by picking an option](card-choice-answer.md).
 - **Reply text:** `核准` approves. Any other verified first reply makes the request `rejected`, and that is final.
 - **Statement:** both verifier calls pass, the statement is `account-only` with `active` status, and it is for that reply.
 - **Card binding:** `replyTo` is the card id the source returned. `parentDigest` equals the digest of the card rebuilt from the service's own text, scope and bot, with the source's card id and time.
@@ -63,7 +64,7 @@ Clients see one MCP endpoint: the receiver's `https://<receiver name>/mcp`. The 
 - **300 s window:** the statement must still be inside its own window when the service records it. The request must not have expired.
 - **Card length:** `open` refuses a card longer than 500 UTF-16 units. The length is 136 plus the five shown values ([interface](authorizer-interface.md#d-fields)).
 - **Fields:** a `target` integer must lie within ±(2^53 − 1), the range RFC 8785 carries exactly. Outside it, `open` and `decision` answer `invalid_arguments` instead of failing at the digest.
-- **Endpoint:** POST only. `GET` would hold an idle event stream open, so it and `DELETE` return `405`. A zloop error is exactly one code; a bot error is exactly `DENIED`.
+- **Endpoint:** POST only. `GET` would hold an idle event stream open, so it and `DELETE` return `405`. A zloop error is exactly one code; a bot error is `no_card`, `no_reply`, `expired`, `not_open`, `card_changed`, or `DENIED` for everything else.
 - **Decision:** zloop must send the same five fields, or the answer is `mismatch`. An approved request is re-checked before it is returned:
   - source inactive (card or reply edited or deleted): `invalidated`
   - signer inactive while the source is active (owner revocation): `revoked`

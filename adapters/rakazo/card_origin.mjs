@@ -23,7 +23,7 @@ export function cardAuthorize({ grant, check }, scope) {
         target.bot === scope.bot &&
         target.thread === scope.thread,
     );
-    await permittedRead(tx, { space, subject, reader });
+    await permittedRead(tx, { space, subject, reader, runs: true });
     check();
     return { authorized: true, historyComplete: true, apiGrants: [] };
   };
@@ -52,7 +52,7 @@ export async function startCardOrigin({ native, authorization, connection, key, 
       // Bind the thread once, under the same checks as every later read.
       const scope = await client.prisma.$transaction(
         async (tx) => {
-          await permittedRead(tx, { space, subject, reader });
+          await permittedRead(tx, { space, subject, reader, runs: true });
           return resolveCardScope(tx, { space, group: null, bot }, subject);
         },
         { isolationLevel: "RepeatableRead" },

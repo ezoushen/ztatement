@@ -23,6 +23,14 @@ AUDIENCE = "urn:t3:project:mcp:00000000-0000-4000-8000-000000000001"
 ID = "[A-Za-z0-9_-]{1,192}"
 
 
+# Why a card lookup found no answer. Any other failure stays unnamed.
+REFUSALS = ("no_card", "no_reply")
+
+
+class Refused(ValueError):
+    """The provider's answer for a card that is missing or not yet answered; the text is its code."""
+
+
 def fetch(path, scope, mode, locator=None):
     endpoint = Path(path)
     info = endpoint.lstat()
@@ -46,6 +54,9 @@ def fetch(path, scope, mode, locator=None):
             line = stream.readline(1048576)
     require(line.endswith(b"\n"))
     response = json.loads(line)
+    if response == {"challenge": challenge, "refused": response.get("refused")}:
+        require(response["refused"] in REFUSALS)
+        raise Refused(response["refused"])
     require(
         set(response) == {"challenge", "records"} and response["challenge"] == challenge
     )
@@ -125,7 +136,10 @@ def handle_cards(config, query, source):
         indexed = "SELECT parent, reply FROM refs WHERE ref=?"
         if lookup:
             window = {k: query[k] for k in ("digest", "after", "before")}
-            records = fetch(config["provider"], scope, "lookup", window)
+            try:
+                records = fetch(config["provider"], scope, "lookup", window)
+            except Refused as refusal:
+                return {"refused": str(refusal)}
             require(type(records) is list and len(records) == 2)
             pair = source.message_ids(records)
             require(all(isinstance(v, str) and re.fullmatch(ID, v) for v in pair))

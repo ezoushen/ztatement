@@ -276,7 +276,8 @@ const host = {
         $queryRaw: async (parts, ...values) => {
           assert.ok(readonly);
           if (parts[0].includes("current_setting")) {
-            assert.deepEqual(values, ["s", "u"]);
+            // The two flags: this source never reads runs.
+            assert.deepEqual(values, [false, false, "s", "u"]);
             return [{ permitted }];
           }
           return db.$queryRaw(parts, ...values);

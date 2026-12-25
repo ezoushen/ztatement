@@ -19,6 +19,10 @@ import (
 
 const TABLES = "bots,chat_group_members,chat_groups,events,messages,space_keys,space_members,spaces,threads"
 
+// The user of the run that asked is the account that picked an option. Only the card reader may see
+// it, and no other run data.
+const runColumns = `"id","spaceId","threadId","botId","userId"`
+
 const psql = `exec psql -X --no-password -Atq --set ON_ERROR_STOP=1 --username="${POSTGRES_USER:-postgres}" --dbname="${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"`
 
 // The same text as reader() in both Python supervisors.
@@ -85,6 +89,10 @@ func isoformat(t time.Time) string {
 }
 
 func createRole(reader, verifier, expiry, marker string) string {
+	runs := ""
+	if reader == cardOrigin.Reader {
+		runs = fmt.Sprintf("GRANT SELECT (%s) ON runs TO %s;\n        ", runColumns, reader)
+	}
 	return fmt.Sprintf(`BEGIN;
         SET LOCAL lock_timeout='3s';
         CREATE ROLE %[1]s LOGIN PASSWORD '%[2]s' VALID UNTIL '%[3]s'
@@ -93,7 +101,7 @@ func createRole(reader, verifier, expiry, marker string) string {
         ALTER ROLE %[1]s SET default_transaction_read_only=on;
         ALTER ROLE %[1]s SET statement_timeout='6s';
         GRANT SELECT ON %[5]s TO %[1]s;
-        COMMIT;`, reader, verifier, expiry, marker, TABLES)
+        %[6]sCOMMIT;`, reader, verifier, expiry, marker, TABLES, runs)
 }
 
 // readerLogin is reader(): a fresh read-only login that expires in 24 hours, and its URL.
@@ -160,6 +168,10 @@ func (h *Host) dropReader(ctx context.Context, pg, reader, marker string) error 
 	if _, err := h.sql(ctx, pg, fmt.Sprintf("ALTER ROLE %s NOLOGIN;", reader)); err != nil {
 		return err
 	}
-	_, err = h.sql(ctx, pg, fmt.Sprintf("BEGIN; REVOKE SELECT ON %s FROM %s; DROP ROLE %s; COMMIT;", TABLES, reader, reader))
+	tables := TABLES
+	if reader == cardOrigin.Reader {
+		tables += ",runs"
+	}
+	_, err = h.sql(ctx, pg, fmt.Sprintf("BEGIN; REVOKE SELECT ON %s FROM %s; DROP ROLE %s; COMMIT;", tables, reader, reader))
 	return err
 }

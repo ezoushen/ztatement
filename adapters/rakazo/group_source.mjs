@@ -13,7 +13,8 @@ const limit = 32;
 
 // Run first in a REPEATABLE READ transaction: make it read-only, then check the dedicated
 // login's effective grants, row security, tenant settings and the member before any decryption.
-export async function permittedRead(tx, { space, subject, reader }) {
+// With runs, the login may also read five columns of that table, or none of it.
+export async function permittedRead(tx, { space, subject, reader, runs = false }) {
   await tx.$executeRaw`SET TRANSACTION READ ONLY`;
   // READ ONLY applies to this transaction. Also check the dedicated
   // login's effective grants on the Rakazo schema before any decryption.
@@ -38,10 +39,19 @@ export async function permittedRead(tx, { space, subject, reader }) {
           AND NOT bool_or(has_table_privilege(oid, 'DELETE,TRUNCATE,TRIGGER')
             OR has_any_column_privilege(oid, 'INSERT,UPDATE,REFERENCES')
             OR (NOT has_table_privilege(oid, 'SELECT')
+              AND NOT (${runs}::boolean AND relname = 'runs')
               AND has_any_column_privilege(oid, 'SELECT')))
         FROM pg_class WHERE relnamespace = 'public'::regnamespace
           AND relkind IN ('r','p','v','m','f')
       )
+      AND (NOT ${runs}::boolean OR (
+        SELECT row_security_active('runs')
+          AND coalesce(array_agg(attname::text ORDER BY attname::text COLLATE "C")
+            FILTER (WHERE has_column_privilege(attrelid, attnum, 'SELECT')), '{}')
+          IN ('{}', ARRAY['botId','id','spaceId','threadId','userId'])
+        FROM pg_attribute
+        WHERE attrelid = to_regclass('public.runs') AND attnum > 0 AND NOT attisdropped
+      ))
       AND current_setting('app.rls_bypass', true) = 'off'
       AND current_setting('app.space_id', true) = ${space}
       AND current_setting('app.user_id', true) = ${subject}

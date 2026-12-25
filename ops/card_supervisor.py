@@ -40,6 +40,8 @@ FEED = Path("/run/ztatement-card")
 SOCKET = FEED / "provider.sock"
 NAME = "ztatement-card-origin"
 TABLES = "bots,chat_group_members,chat_groups,events,messages,space_keys,space_members,spaces,threads"
+# The user of the run that asked is the account that picked an option. No other run data is readable.
+RUN_COLUMNS = '"id","spaceId","threadId","botId","userId"'
 # The container's own ids, apart from the Space origin's.
 UID, GID = 59010, 59011
 
@@ -171,7 +173,7 @@ def cleanup(marker):
         sql(pg, f"ALTER ROLE {READER} NOLOGIN;")
         sql(
             pg,
-            f"BEGIN; REVOKE SELECT ON {TABLES} FROM {READER}; DROP ROLE {READER}; COMMIT;",
+            f"BEGIN; REVOKE SELECT ON {TABLES},runs FROM {READER}; DROP ROLE {READER}; COMMIT;",
         )
     binding = AUTH / "binding.json"
     if binding.exists():
@@ -223,6 +225,7 @@ def reader(pg, marker):
         ALTER ROLE {READER} SET default_transaction_read_only=on;
         ALTER ROLE {READER} SET statement_timeout='6s';
         GRANT SELECT ON {TABLES} TO {READER};
+        GRANT SELECT ({RUN_COLUMNS}) ON runs TO {READER};
         COMMIT;""",
     )
     return network, f"postgres://{READER}:{password}@{addr}:5432/{db}"

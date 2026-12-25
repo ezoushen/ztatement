@@ -301,6 +301,10 @@ with TemporaryDirectory() as tmp:
     assert "CREATE ROLE ztatement_card_reader LOGIN" in create
     assert f"COMMENT ON ROLE ztatement_card_reader IS '{MARKER}'" in create
     assert "GRANT SELECT ON " + card.TABLES + " TO ztatement_card_reader" in create
+    assert (
+        'GRANT SELECT ("id","spaceId","threadId","botId","userId") ON runs TO ztatement_card_reader;'
+        in create
+    )
     # No command, query or file names the Space origin.
     text = json.dumps([cmd, log["checked"], log["sql"], files])
     assert not names_space(text), text

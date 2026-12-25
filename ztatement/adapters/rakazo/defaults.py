@@ -82,7 +82,14 @@ class V1:
 
     @staticmethod
     def message_ids(records):
-        return tuple(record["message"]["id"] for record in records)
+        from .committed_source import CHOICE
+
+        return tuple(
+            CHOICE + record["choice"]["id"]
+            if "choice" in record
+            else record["message"]["id"]
+            for record in records
+        )
 
     @staticmethod
     def project_pair(records, parent, reply):

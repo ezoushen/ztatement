@@ -99,4 +99,4 @@ The demo needs no configuration. Keep live bindings and credentials outside the 
 | Rakazo and T3 deployment example | [Source setup](docs/space-origin.md) · [Identity checks](docs/owner-check.md) · [Deployment and rollback](docs/space-deployment.md) · [Rakazo host under Compose](docs/supervisor.md) |
 | Modules and tests | [Development](docs/development.md) · [Verification evidence](docs/verification-record.md) |
 | Earlier one-time approval experiment | [Statement protocol](docs/statement.md) · [Source bridge](docs/bridge.md) |
-| Approval by Rakazo card reply (requires separate setup) | [Card authorization](docs/card-authorization.md) · [Interface for zloop](docs/authorizer-interface.md) |
+| Approval by Rakazo card reply (requires separate setup) | [Card authorization](docs/card-authorization.md) · [Interface for zloop](docs/authorizer-interface.md) · [Picked options](docs/card-choice-answer.md) |
