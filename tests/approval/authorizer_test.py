@@ -161,11 +161,37 @@ class World:
         history = self.records[mid]["history"]
         history.append(history[0] | {"type": "thread.message.updated"})
 
+    def pick(self, mid, option, at):
+        """Turn a posted card into a question and answer it as Rakazo does: the option goes into the
+        card's own block, with one updated event and no message."""
+        entry = self.records[mid]
+        (created,) = entry["history"]
+        actions = [
+            {"id": f"choice-{n}", "label": label}
+            for n, label in enumerate(("核准", "拒絕"), 1)
+        ]
+        text = entry["message"]["blocks"][0]["text"]
+        asked = {"kind": "ask", "text": text, "status": "pending", "actions": actions}
+        answered = [asked | {"status": "answered", "answer": option}]
+        entry["message"]["blocks"] = answered
+        created["payload"]["blocks"] = [asked]
+        event = created | {
+            "id": f"event-{mid}",
+            "type": "thread.message.updated",
+            "createdAt": iso(at),
+            "seq": 2,
+            "payload": {"messageId": mid, "role": "bot", "blocks": answered},
+        }
+        created["seq"] = 1
+        self.records[f"choice_event-{mid}"] = {
+            "choice": {"id": event["id"], "account": SUBJECT, "event": event}
+        }
+
     def lookup(self, digest, after, before):
-        """The provider's lookup: the bot's only root card with this text in [after, before) and the
-        first direct reply to it by seq, whoever wrote it."""
+        """The provider's lookup: the bot's only root card with this text in [after, before) and its
+        picked option, or the first direct reply to it by seq, whoever wrote it."""
         rows = sorted(
-            (e["message"] for e in self.records.values()), key=lambda r: r["seq"]
+            (e["message"] for e in self.records.values() if "message" in e), key=lambda r: r["seq"]
         )
         rows = [r for r in rows if r["threadId"] == THREAD]
         cards = [
@@ -175,9 +201,11 @@ class World:
             and sha256(r["blocks"][0]["text"].encode()).hexdigest() == digest
         ]  # fmt: skip
         if len(cards) != 1:
-            return None
+            return None if cards else "no_card"
+        if (choice := f"choice_event-{cards[0]['id']}") in self.records:
+            return [cards[0]["id"], choice]
         replies = [r["id"] for r in rows if r["replyToMessageId"] == cards[0]["id"]]
-        return [cards[0]["id"], replies[0]] if replies else None
+        return [cards[0]["id"], replies[0]] if replies else "no_reply"
 
 
 class Clock:
@@ -361,6 +389,8 @@ def provider(world):
         locator = query["locator"]
         if query["mode"] == "lookup":
             ids = world.lookup(**locator)
+            if type(ids) is str:
+                return {"challenge": query["challenge"], "refused": ids}
         else:
             ids = [locator[k] for k in ("parent", "reply")]
         if ids and all(mid in world.records for mid in ids):
@@ -1387,8 +1417,10 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
     big = REQUEST | {"zloop_run": "zloop-run-p009", "card": "/" + "c" * 255}
     big |= {"target": "t" * 256, "revision": "r" * 256}
     assert await call(zloop, "open", False, ttl=600, **big) == "card_too_long"
+    text = (await call(zozo, "card", request=rid))["text"]
+    assert await call(zozo, "submit", False, request=rid, card=text) == "no_card"
     text = await posted(rid, "card-1")
-    assert await call(zozo, "submit", False, request=rid, card=text) == "DENIED"
+    assert await call(zozo, "submit", False, request=rid, card=text) == "no_reply"
     assert (await call(zloop, "decision", request=rid, **fields))[
         "decision"
     ] == "pending"
@@ -1407,7 +1439,7 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
     print(
         "PASS synthetic DM -> local signature -> sign_claim -> verify_observation -> still pending"
     )
-    assert await call(zozo, "submit", False, request=rid, card=text + " ") == "DENIED"
+    assert await call(zozo, "submit", False, request=rid, card=text + " ") == "card_changed"
     assert await call(zozo, "submit", request=rid, card=text) == {
         "state": "approved",
         "request": rid,
@@ -1453,6 +1485,23 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
         assert (await call(zloop, "decision", request=rid, **fields))[
             "decision"
         ] == "pending"
+    assert await call(zozo, "card", False, request=token_hex(16)) == "DENIED"
+    merge = {"repo": "owner/demo", "base": "main", "pr": 1, "merge": True}
+    for n, option, state in ((5, "choice-1", "approved"), (6, "choice-2", "rejected")):
+        fields = REQUEST | {"zloop_run": f"zloop-run-p00{n}", "target": merge}
+        rid = (await call(zloop, "open", ttl=600, **fields))["id"]
+        text = await posted(rid, f"card-{n}")
+        world.pick(f"card-{n}", option, int(time.time()))
+        assert await call(zozo, "submit", request=rid, card=text) == {
+            "state": state,
+            "request": rid,
+        }
+        assert await call(zozo, "submit", False, request=rid, card=text) == "not_open"
+        first = await call(zloop, "decision", request=rid, **fields)
+        again = await call(zloop, "decision", request=rid, **fields)
+        want = ("approved", "consumed") if n == 5 else ("rejected", "rejected")
+        assert (first["decision"], again["decision"]) == want
+    print("PASS a picked option approves or rejects a merge request once, end to end")
     fields = REQUEST | {"zloop_run": "zloop-run-p004"}
     hooks["ignored"] = True
     quiet = await call(zloop, "open", ttl=600, **fields)

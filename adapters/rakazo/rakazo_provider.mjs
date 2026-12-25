@@ -80,6 +80,78 @@ async function readRecord(tx, scope, id, author) {
   return { message, history, active: true, complete: true };
 }
 
+// The code a lookup may answer with, instead of a closed socket. It names no record.
+class Refusal extends Error {}
+
+// A card asked as a question: Rakazo writes the picked option into the card itself and adds one
+// updated event. Neither names the person, so the account is the run's user, the only one Rakazo
+// lets answer. The answer is identified by its event, never by a message id.
+const CHOICE = "choice_";
+async function readChoice(tx, scope, id, end) {
+  const { space, thread, bot, subject } = scope;
+  const found = await tx.message.findFirst({
+    where: {
+      id,
+      threadId: thread,
+      role: "bot",
+      botId: bot,
+      authorUserId: null,
+      replyToMessageId: null,
+      thread: threadWhere(scope),
+    },
+    select: { ...select, runId: true },
+  });
+  if (!found?.runId) throw new Error("Missing row");
+  const { runId, ...message } = found;
+  const history = await tx.event.findMany({
+    where: {
+      threadId: thread,
+      spaceId: space,
+      type: { startsWith: "thread.message." },
+      payload: { path: ["messageId"], equals: id },
+    },
+    select: {
+      id: true,
+      spaceId: true,
+      threadId: true,
+      botId: true,
+      seq: true,
+      type: true,
+      payload: true,
+      createdAt: true,
+    },
+    orderBy: { seq: "asc" },
+    take: 3,
+  });
+  const [created, picked] = history;
+  if (created?.type !== "thread.message.created") throw new Error("Ambiguous history");
+  if (history.length === 1) throw new Refusal("no_reply");
+  if (history.length !== 2 || picked.type !== "thread.message.updated")
+    throw new Error("Ambiguous history");
+  if (!(Number.isSafeInteger(picked.seq) && picked.seq > created.seq && picked.seq < end))
+    throw new Error("Invalid event range");
+  const run = await tx.run.findFirst({
+    where: { id: runId, spaceId: space, threadId: thread, botId: bot },
+    select: { userId: true },
+  });
+  if (run?.userId !== subject) throw new Error("Not the account's run");
+  // A typed or spoken answer adds a message of the same run before the update.
+  const said = await tx.event.count({
+    where: {
+      threadId: thread,
+      spaceId: space,
+      runId,
+      type: "thread.message.created",
+      seq: { gt: created.seq, lt: picked.seq },
+    },
+  });
+  if (said !== 0) throw new Error("Not a picked option");
+  return [
+    { message, history: [created], active: true, complete: true },
+    { choice: { id: picked.id, account: run.userId, event: picked } },
+  ];
+}
+
 // Read the scoped Thread before encrypted messages. Rakazo uses the Thread
 // result to populate its parent context, which can expire between requests.
 async function threadEnd(tx, { space, group, thread }) {
@@ -220,8 +292,10 @@ function serve(respond) {
       try {
         const result = await handle(JSON.parse(input));
         socket.end(JSON.stringify(result) + "\n");
-      } catch {
-        socket.destroy();
+      } catch (error) {
+        if (!(error instanceof Refusal)) return socket.destroy();
+        const { challenge } = JSON.parse(input);
+        socket.end(JSON.stringify({ challenge, refused: error.message }) + "\n");
       }
     });
   };
@@ -230,11 +304,11 @@ function serve(respond) {
 const ID = /^[A-Za-z0-9_-]{1,192}$/;
 const LOOKUP_LIMIT = 200;
 
-// SHA-256 of a message's only text block, or null for any other block shape.
+// SHA-256 of a message's only text or question block, or null for any other block shape.
 function cardDigest(blocks) {
   if (!Array.isArray(blocks) || blocks.length !== 1) return null;
   const [block] = blocks;
-  if (block?.kind !== "text" || typeof block.text !== "string") return null;
+  if (!["text", "ask"].includes(block?.kind) || typeof block.text !== "string") return null;
   return createHash("sha256").update(block.text, "utf8").digest("hex");
 }
 
@@ -282,6 +356,7 @@ export function createCardProvider(pins, client, authorize) {
   }
   // "card" re-reads one known card and reply. "lookup" finds the bot's root card in a time window
   // by its text digest and takes the first direct reply to it, whoever wrote it: only that one counts.
+  // A card asked as a question takes the picked option instead.
   async function respond(query) {
     const { challenge, mode, locator } = query;
     if (
@@ -320,6 +395,7 @@ export function createCardProvider(pins, client, authorize) {
           throw new Error("Denied");
         const end = await threadEnd(tx, scope);
         let { parent, reply } = target;
+        let choice = mode === "card" && reply.startsWith(CHOICE);
         if (mode === "lookup") {
           const candidates = await tx.message.findMany({
             where: {
@@ -340,14 +416,26 @@ export function createCardProvider(pins, client, authorize) {
           });
           if (candidates.length > LOOKUP_LIMIT) throw new Error("Too many bot messages");
           const cards = candidates.filter((m) => cardDigest(m.blocks) === target.digest);
+          if (cards.length === 0) throw new Refusal("no_card");
           if (cards.length !== 1) throw new Error("No single card");
           parent = cards[0].id;
+          choice = cards[0].blocks[0].kind === "ask";
+        }
+        if (choice) {
+          const records = await readChoice(tx, scope, parent, end);
+          const id = CHOICE + records[1].choice.id;
+          if (mode === "card" && id !== reply) throw new Error("Another answer");
+          const [card] = records;
+          await checkRecords(tx, scope, { ...scope, parent, reply: id }, access, [card], end, true);
+          return { challenge, records };
+        }
+        if (mode === "lookup") {
           const first = await tx.message.findFirst({
             where: { threadId: thread, replyToMessageId: parent, thread: threadWhere(scope) },
             orderBy: { seq: "asc" },
             select: { id: true },
           });
-          if (!first) throw new Error("No reply");
+          if (!first) throw new Refusal("no_reply");
           reply = first.id;
         }
         const records = [

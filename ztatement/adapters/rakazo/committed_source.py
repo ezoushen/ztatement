@@ -9,6 +9,16 @@ from .source_adapter import RakazoSource
 from ztatement.statements import digest, reference, require, seal
 
 
+# A card asked as a question offers exactly these, in this order: Rakazo numbers options by position.
+CHOICES = ("核准", "拒絕")
+CHOICE = "choice_"
+
+
+def seconds(stamp):
+    require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", stamp))
+    return int(datetime.fromisoformat(stamp).timestamp())
+
+
 def project_snapshot(records, mid):
     """Authorized host only. Each history covers all message lifecycle events."""
     snapshot = {}
@@ -36,14 +46,11 @@ def project_snapshot(records, mid):
                     nonce.removeprefix("api:"),
                 )
             )
-        stamp = row["createdAt"]
-        require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", stamp))
-        seconds = int(datetime.fromisoformat(stamp).timestamp())
         snapshot[row["id"]] = (
             row
             | {
                 "apiAuthorized": api,
-                "createdAt": seconds,
+                "createdAt": seconds(row["createdAt"]),
                 "original": True,
                 "deleted": False,
             },
@@ -69,6 +76,10 @@ class CommittedSource:
 
         def original(mid):
             row, events = snapshot[mid]
+            if not events:
+                # A picked option has no message of its own; project_choice checked its card's history.
+                require(self.cards and mid == self.mid and mid.startswith(CHOICE))
+                return row
             (event,) = events
             require(event["spaceId"] == self.space and event["threadId"] == self.thread)
             require(
@@ -144,7 +155,64 @@ class CommittedSource:
             writer.close()
 
 
+def project_choice(records, parent, reply):
+    """The card as it was asked, and the picked option as the account's answer to it.
+
+    The label is the answer's text. Its id names the updated event, so a signed statement always
+    shows that an option was picked and no message was written.
+    """
+    card, answer = records
+    choice = answer["choice"]
+    require(set(answer) == {"choice"} and set(choice) == {"id", "account", "event"})
+    require(reply == CHOICE + choice["id"])
+    snapshot = project_snapshot([card], parent)
+    row, (created,) = snapshot[parent]
+    picked = choice["event"]
+    (asked,) = created["payload"]["blocks"]
+    options = {f"choice-{n}": label for n, label in enumerate(CHOICES, 1)}
+    actions = [{"id": k, "label": label} for k, label in options.items()]
+    require(type(asked["text"]) is str)
+    question = {"kind": "ask", "text": asked["text"]}
+    require(asked == question | {"status": "pending", "actions": actions})
+    (answered,) = row["blocks"]
+    option = answered["answer"]
+    require(type(option) is str and option in options)
+    # Any other key marks a typed, expired, dismissed or multiple answer.
+    require(answered == asked | {"status": "answered", "answer": option})
+    require(picked["id"] == choice["id"] and picked["type"] == "thread.message.updated")
+    require(all(picked[k] == created[k] for k in ("spaceId", "threadId", "botId")))
+    require(type(picked["seq"]) is int and picked["seq"] > created["seq"])
+    payload = picked["payload"]
+    require(payload["messageId"] == parent and payload["role"] == "bot")
+    require(payload["blocks"] == row["blocks"])
+    blocks = [{"kind": "text", "text": asked["text"]}]
+    created = created | {"payload": created["payload"] | {"blocks": blocks}}
+    return {
+        parent: (row | {"blocks": blocks}, [created]),
+        reply: (
+            {
+                "id": reply,
+                "threadId": picked["threadId"],
+                "role": "user",
+                "botId": None,
+                "authorUserId": choice["account"],
+                "clientNonce": None,
+                "replyToMessageId": parent,
+                "replyQuote": None,
+                "replyQuotes": None,
+                "blocks": [{"kind": "text", "text": options[option]}],
+                "createdAt": seconds(picked["createdAt"]),
+                "original": True,
+                "deleted": False,
+            },
+            [],
+        ),
+    }
+
+
 def project_pair(found, parent, reply):
+    if reply.startswith(CHOICE):
+        return project_choice(found, parent, reply)
     snapshot = project_snapshot(found, reply)
     card, child = snapshot[parent][0], snapshot[reply][0]
     require(card["replyToMessageId"] is None)

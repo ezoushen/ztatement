@@ -59,6 +59,8 @@ const events = {
 let allowed = true, retained = true, invalidation = null, edits = null, grant = null, cardRole = "bot";
 // Lookup: bot root messages in the window, and the first direct reply by seq from any author.
 let candidates = [card], replies = [reply], window = null;
+// A card asked as a question: its history, its run and the count of messages beside it.
+let asking = null;
 const reads = [];
 const direct = {
   spaceId: scope.space,
@@ -119,7 +121,8 @@ const tx = {
           [where.role, where.botId, where.authorUserId, where.replyToMessageId],
           ["bot", scope.bot, null, null],
         );
-        return cardRole === "bot" ? card : null;
+        const { runId, ...row } = card;
+        return cardRole === "bot" ? (select.runId ? card : row) : null;
       }
       assert.deepEqual(
         [where.role, where.botId, where.authorUserId, where.replyToMessageId],
@@ -129,8 +132,20 @@ const tx = {
       return where.id === reply.id ? reply : null;
     },
   },
+  run: {
+    async findFirst({ where, select }) {
+      assert.deepEqual(where, { id: "run-1", spaceId: scope.space, threadId: scope.thread, botId: scope.bot });
+      assert.deepEqual(select, { userId: true });
+      return asking().run;
+    },
+  },
   event: {
     async count({ where }) {
+      if (where.runId) {
+        assert.deepEqual(where, { threadId: scope.thread, spaceId: scope.space, runId: "run-1",
+          type: "thread.message.created", seq: { gt: 5, lt: asking().history[1].seq } });
+        return asking().said;
+      }
       const { type, ...range } = where;
       assert.deepEqual(range, { threadId: scope.thread, spaceId: scope.space, seq: { gte: 5, lt: 9 } });
       // Slots 6 and 8 can be pruned thread.progress / thinking thread.meta.
@@ -139,9 +154,13 @@ const tx = {
       return retained.filter((kind) => !type || type.in.includes(kind)).length;
     },
     async findMany({ where, take }) {
-      assert.equal(take, 2);
       assert.equal(where.threadId, scope.thread);
       const id = where.payload.equals;
+      if (asking) {
+        assert.equal(take, 3);
+        return asking().history.map((e) => ({ spaceId: scope.space, threadId: scope.thread, botId: scope.bot, ...e }));
+      }
+      assert.equal(take, 2);
       const event = {
         spaceId: scope.space,
         threadId: scope.thread,
@@ -164,7 +183,8 @@ const target = { ...scope, parent: card.id, reply: reply.id };
 const authorize = async (transaction, request, mode) => {
   assert.equal(transaction, tx);
   const { digest, after, before } = request;
-  assert.deepEqual(request, mode === "lookup" ? { ...scope, digest, after, before } : target);
+  assert.deepEqual(request, mode === "lookup" ? { ...scope, digest, after, before }
+    : asking ? { ...target, reply: "choice_event-2" } : target);
   return { authorized: allowed, historyComplete: retained, apiGrants: grant ? [grant] : [] };
 };
 
@@ -286,7 +306,6 @@ try {
   assert.equal((await read({ ...status, ref: randomBytes(32).toString("hex") })).body.active, false);
   for (const query of [
     { op: "proofs", parent: card.id, reply: reply.id },
-    { ...proofs, digest: "0".repeat(64) },
     { ...proofs, before: after + 3601 },
     { ...proofs, before: after },
     { ...proofs, after: 0 },
@@ -294,18 +313,19 @@ try {
     { op: "parent" },
   ])
     assert.ok((await read(query)).error);
+  assert.deepEqual(await read({ ...proofs, digest: "0".repeat(64) }), { refused: "no_card" });
   // The first direct reply decides: another author's, or none, refuses; so do two matching cards.
   replies = [{ ...reply, id: "intruder", authorUserId: "someone-else" }, reply];
   assert.ok((await read(proofs)).error);
   replies = [];
-  assert.ok((await read(proofs)).error);
+  assert.deepEqual(await read(proofs), { refused: "no_reply" });
   replies = [reply];
   candidates = [card, { ...card, id: "copy" }];
   assert.ok((await read(proofs)).error);
   candidates = [{ ...card, id: "other", blocks: [{ kind: "text", text: "other" }] }, card];
   assert.equal((await read(proofs)).card.id, card.id);
   candidates = [{ ...card, blocks: [card.blocks[0], card.blocks[0]] }];
-  assert.ok((await read(proofs)).error);
+  assert.deepEqual(await read(proofs), { refused: "no_card" });
   const others = Array.from({ length: 200 }, (_, n) => ({ ...card, id: `bot-${n}`, blocks: [{ kind: "text", text: `${n}` }] }));
   candidates = [...others.slice(1), card];
   assert.equal((await read(proofs)).card.id, card.id);
@@ -355,6 +375,96 @@ try {
   assert.ok((await read(proofs)).error);
   events.answer.payload.replyPreview = preview;
   assert.equal((await read(proofs)).source.body.context.origin, "account-only");
+  // A card asked as a question: the picked option is the account's answer.
+  const question = (status, more = {}) => ({
+    kind: "ask",
+    text: plain.text,
+    status,
+    actions: [{ id: "choice-1", label: "核准" }, { id: "choice-2", label: "拒絕" }],
+    ...more,
+  });
+  const plain = card.blocks[0];
+  let asked = question("pending"), answered = question("answered", { answer: "choice-1" });
+  let shown = null, extra = [], runUser = scope.subject, said = 0, order = 7;
+  const pickedAt = new Date(card.createdAt.getTime() + 20_000);
+  Object.assign(card, { runId: "run-1" });
+  asking = () => ({
+    history: [
+      { id: "event-1", seq: 5, type: "thread.message.created", createdAt: card.createdAt,
+        payload: { messageId: card.id, seq: 3, role: "bot", blocks: [asked] } },
+      ...(answered ? [{ id: "event-2", seq: order, type: "thread.message.updated", createdAt: pickedAt,
+        payload: { messageId: card.id, role: "bot", blocks: [shown ?? answered] } }] : []),
+      ...extra,
+    ],
+    run: runUser && { userId: runUser },
+    said,
+  });
+  const pick = async (query = proofs) => {
+    card.blocks = [answered ?? asked];
+    candidates = [card];
+    return read(query);
+  };
+  replies = [];
+  const chosen = await pick();
+  const answer = chosen.source.body;
+  assert.deepEqual(chosen.card, cardBody);
+  assert.deepEqual(
+    [answer.id, answer.subject, answer.text, answer.issued, answer.context],
+    ["choice_event-2", scope.subject, "核准", Math.floor(pickedAt.getTime() / 1000),
+      { origin: "account-only", replyTo: card.id, parentDigest: digest(cardBody) }],
+  );
+  const live = {
+    ref: digest([answer.issuer, answer.subject, answer.conversation, answer.id]),
+    sid: digest(answer),
+    challenge: randomBytes(32).toString("hex"),
+  };
+  assert.equal((await pick(live)).body.active, true);
+  answered = question("answered", { answer: "choice-2" });
+  assert.equal((await pick()).source.body.text, "拒絕");
+  assert.equal((await pick(live)).body.active, false);
+  const good = question("answered", { answer: "choice-1" });
+  answered = good;
+  // Each rule on its own: the proof is refused, and an earlier one is no longer active.
+  const swapped = [{ id: "choice-1", label: "拒絕" }, { id: "choice-2", label: "核准" }];
+  const denied = {
+    "another account's run": () => (runUser = "someone-else"),
+    "a missing run": () => (runUser = null),
+    "a typed or spoken answer beside the card": () => (said = 1),
+    "a second update": () => (extra = [{ id: "event-3", seq: 8, type: "thread.message.updated", createdAt: pickedAt, payload: { messageId: card.id, role: "bot", blocks: [good] } }]),
+    "an update outside the thread's events": () => (order = 9),
+    "a stored card that differs from its event": () => (shown = question("answered", { answer: "choice-2" })),
+    "an unknown option": () => (answered = question("answered", { answer: "choice-3" })),
+    "a typed answer": () => (answered = question("answered", { answer: "核准", answerMessageId: "m" })),
+    "an answer that names its message": () => (answered = question("answered", { answer: "choice-1", answerMessageId: "m" })),
+    "an expired question": () => (answered = question("answered", { answer: "choice-1", expired: true })),
+    "swapped labels": () => ((asked = question("pending", { actions: swapped })), (answered = question("answered", { actions: swapped, answer: "choice-1" }))),
+    "a third option": () => {
+      const actions = [...good.actions, { id: "choice-3", label: "稍後" }];
+      asked = question("pending", { actions });
+      answered = question("answered", { actions, answer: "choice-1" });
+    },
+    "a question with details": () => ((asked = question("pending", { detail: "x" })), (answered = question("answered", { detail: "x", answer: "choice-1" }))),
+    "a question changed by its answer": () => (answered = question("answered", { answer: "choice-1", multiple: true })),
+    "a question that was posted answered": () => (asked = good),
+  };
+  for (const [name, break_] of Object.entries(denied)) {
+    break_();
+    assert.deepEqual(await pick(), { error: "UNAVAILABLE_OR_DENIED" }, name);
+    assert.equal((await pick(live)).body.active, false, name);
+    [asked, answered, shown, extra, runUser, said, order] = [question("pending"), good, null, [], scope.subject, 0, 7];
+  }
+  assert.equal((await pick(live)).body.active, true);
+  answered = null;
+  assert.deepEqual(await pick(), { refused: "no_reply" });
+  asking = null;
+  card.blocks = [plain];
+  // Only a missing card and a missing answer are named.
+  assert.deepEqual(await read(proofs), { refused: "no_reply" });
+  candidates = [];
+  assert.deepEqual(await read(proofs), { refused: "no_card" });
+  candidates = [card, { ...card, id: "copy" }];
+  assert.deepEqual(await read(proofs), { error: "UNAVAILABLE_OR_DENIED" });
+  console.log("PASS picked option: account from the run, label and event signed, live status, every rule refused alone, named reasons");
   console.log(
     "PASS card provider: DM thread by conversationMode (both threads present), card lookup by text digest in the request window, first direct reply only, duplicate and overflow refusal, message_user card, UI reply with automatic preview only, live status by ref, edits, scope, access, pruned transient events, deletion, clear, retention, API grant per card",
   );

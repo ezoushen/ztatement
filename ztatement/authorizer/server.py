@@ -36,6 +36,8 @@ from ztatement.mcp.project_verify import project_pins
 from ztatement.source.source_relay import exchange
 from ztatement.statements import require
 
+# What the card bot may learn about its own request; any other failure reads DENIED.
+CARD_REASONS = ("no_card", "no_reply", "expired", "not_open", "card_changed")
 # The verifier runs through the launcher so that a release also finds its vendored dependencies.
 LAUNCH = Path(__file__).resolve().parents[2] / "ops/card_launch.py"
 TEXT = {"type": "string", "minLength": 1, "maxLength": 256}
@@ -76,6 +78,8 @@ class Chain:
     async def lookup(self, digest, after, before):
         query = {"op": "card", "digest": digest, "after": after, "before": before}
         result = await exchange(self.relay, query)
+        if result in ({"refused": "no_card"}, {"refused": "no_reply"}):
+            raise Denied("source refused", result["refused"])
         require(type(result) is dict and set(result) == {"source", "card"})
         require(type(result["card"]) is dict)
         return result
@@ -116,7 +120,7 @@ class Chain:
 
 
 def role_server(authorizer, tools, codes):
-    """codes: tell the caller why a call failed (zloop); otherwise every failure reads DENIED."""
+    """codes: tell the caller why a call failed (zloop); otherwise only CARD_REASONS are named."""
     server = Server("authorizer")
 
     @server.list_tools()
@@ -151,6 +155,8 @@ def role_server(authorizer, tools, codes):
             code = "DENIED"
             if codes:
                 code = error.code if isinstance(error, Denied) else "unavailable"
+            elif isinstance(error, Denied) and error.code in CARD_REASONS:
+                code = error.code
             return types.CallToolResult(
                 isError=True, content=[types.TextContent(type="text", text=code)]
             )

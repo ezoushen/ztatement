@@ -222,6 +222,8 @@ Recommended client timeouts: `open` 15 s, `decision` 20 s.
 The card bot reaches these through the same front, with the token of Rakazo's existing server entry, whose role's `toolAccess` adds `card` and `submit`. Rakazo's per-bot `allowedTools` gives them to the card bot only. The two tools:
 
 - `card(request)` returns `{"request", "text"}` while the request is open.
-- `submit(request, card)` returns `{"state": "approved" | "rejected", "request"}`, or the error text `DENIED`.
+- `submit(request, card)` returns `{"state": "approved" | "rejected", "request"}`, or an error text.
 
-A routine started by the webhook fetches the card and posts it with `message_user`. When the owner replies, the bot's next run reads the id from the quoted first line, calls `card` again and submits that text. The bot sends only the request id and the card text. The service checks that the text equals its own card text. Then it has the source find that card and the first direct reply to it; ids, authors and times come only from the source. The bot cannot approve anything by itself.
+The error text is `no_card`, `no_reply`, `expired`, `not_open` or `card_changed` when that is why the bot's own request failed, and `DENIED` for every other failure.
+
+A routine started by the webhook fetches the card and posts it with `message_user`, or asks it with `ask_user` so that the owner can [pick an option](card-choice-answer.md). When the owner replies, the bot's next run reads the id from the quoted first line, calls `card` again and submits that text. The bot sends only the request id and the card text. The service checks that the text equals its own card text. Then it has the source find that card and the first direct reply to it, or the picked option; ids, authors and times come only from the source. The bot cannot approve anything by itself.

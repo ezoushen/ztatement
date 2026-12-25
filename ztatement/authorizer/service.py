@@ -102,6 +102,8 @@ def card_text(request):
 async def _stage(reason, pending):
     try:
         return await pending
+    except Denied:
+        raise
     except Exception:  # noqa: BLE001 - any refusal or outage at this hop denies
         raise Denied(reason) from None
 
@@ -133,7 +135,7 @@ class Authorizer:
 
     def _live(self, request):
         if self.clock() >= request["expires_at"]:
-            raise Denied("request expired")
+            raise Denied("request expired", "expired")
 
     def _transition(self, rid, before, after, **values):
         sets = ", ".join(["state=?"] + [f"{k}=?" for k in values])
@@ -260,17 +262,17 @@ class Authorizer:
         stored, state, _, _ = self._load(request)
         self._live(stored)
         if state != "open":
-            raise Denied(f"request is {state}")
+            raise Denied(f"request is {state}", "not_open")
         return {"request": request, "text": card_text(stored)}
 
     async def submit(self, request, card):
         stored, state, _, _ = self._load(request)
         if state != "open":
-            raise Denied(f"request is {state}")
+            raise Denied(f"request is {state}", "not_open")
         self._live(stored)
         text = card_text(stored)
         if card != text:
-            raise Denied("card text differs from the request")
+            raise Denied("card text differs from the request", "card_changed")
         try:
             async with asyncio.timeout(CHAIN_SECONDS):
                 found, statement, checked, live = await self._statement(text, stored)

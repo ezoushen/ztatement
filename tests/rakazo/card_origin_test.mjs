@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { connect } from "node:net";
 import { once } from "node:events";
 import { PURPOSE, cardAuthorize, startCardOrigin } from "../../adapters/rakazo/card_origin.mjs";
+import { permittedRead } from "../../adapters/rakazo/group_source.mjs";
 import { authority } from "../../adapters/rakazo/group_origin.mjs";
 
 const now = Math.floor(Date.now() / 1000);
@@ -75,6 +76,12 @@ try {
   valid = false;
   await assert.rejects(authorize(transaction([]), target, "card"));
   valid = true;
+  // Only the card reader's check admits the run columns.
+  const checks = [];
+  const seen = { ...transaction([]), $queryRaw: async (_, ...values) => (checks.push(values), [{ permitted: true, login: reader }]) };
+  await authorize(seen, target, "card");
+  await permittedRead(seen, { space: "s", subject: "u", reader });
+  assert.deepEqual(checks, [[true, true, "s", "u"], [false, false, "s", "u"]]);
   console.log("PASS reads authorize only the bound bot thread, read-only and row-secured, with no API delegations");
 
   const events = [];
