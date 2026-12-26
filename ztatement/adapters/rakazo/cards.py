@@ -1,4 +1,4 @@
-"""Bot routine delivery and message_user length limit."""
+"""Bot routine delivery and Rakazo's length limits for a card."""
 
 import asyncio
 import ssl
@@ -15,7 +15,13 @@ class Webhook:
 
     @staticmethod
     def fits(text):
-        return len(text.encode("utf-16-le")) // 2 <= 500
+        """A card over either limit is refused before it is stored or sent, never cut."""
+
+        def units(value):
+            return len(value.encode("utf-16-le")) // 2
+
+        # The first line is the question of an ask_user card.
+        return units(text) <= 500 and units(text.split("\n")[0]) <= 240
 
     async def notify(self, request):
         async with asyncio.timeout(5):

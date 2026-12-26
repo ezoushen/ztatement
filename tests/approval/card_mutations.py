@@ -41,8 +41,10 @@ MUTANTS = [
     ("webhook timeout", CARDS, "timeout=5", "timeout=10", PORTS),
     ("idempotency key", CARDS, "zloop-card-", "card-", PORTS),
     ("ignored webhook", CARDS, 'require(response.json().get("ignored") is not True)', "pass", PORTS),
-    ("UTF-16 units", CARDS, 'len(text.encode("utf-16-le")) // 2', "len(text)", PORTS),
+    ("UTF-16 units", CARDS, 'len(value.encode("utf-16-le")) // 2', "len(value)", PORTS),
     ("500-unit inclusive", CARDS, "<= 500", "< 500", PORTS),
+    ("240-unit question limit", CARDS, ' and units(text.split("\\n")[0]) <= 240', "", PORTS),
+    ("240-unit question inclusive", CARDS, "<= 240", "< 240", PORTS),
     ("500-unit card limit at open", SERVICE, "if not self.cards.fits(card_text(request)):", "if False:"),
     (
         "card deletion",

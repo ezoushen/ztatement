@@ -2,7 +2,7 @@
 
 [Card authorization](card-authorization.md) · [Authorizer interface](authorizer-interface.md) · [Read path](rakazo-read-path.md)
 
-Status: built and covered by tests. Not deployed, and not yet tried on a real question card.
+Status: built and covered by tests. Not yet tried on a real question card.
 
 The owner can approve or refuse a card by picking an option instead of typing `核准`. A pick counts like a typed reply, merges included. Typed replies to a `message_user` card work as before.
 
@@ -29,7 +29,7 @@ Call `ask_user` with exactly:
 - `options`: `核准` and `拒絕`, in that order
 - no `multiple` and no `detail_markdown`
 
-The card text goes into `detail` because Rakazo refuses a question over 240 characters, and every card is longer.
+The card text goes into `detail` because Rakazo refuses a question over 240 characters, and every card is longer. `open` enforces the same limit: a request whose first line is over 240 UTF-16 units gets `card_too_long`, and nothing is stored or sent. Nothing is ever cut to fit.
 
 The pick resumes the same run, which then calls `submit` as today. Any other wording or option is refused.
 

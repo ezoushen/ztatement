@@ -51,8 +51,11 @@ async def webhook(root):
     secret.chmod(0o600)
     url = "https://example.invalid/hook"
     notifier = Webhook({"secret": str(secret), "url": url})
-    assert notifier.fits("🚀" * 250)
-    assert not notifier.fits("🚀" * 250 + "x")
+    assert notifier.fits("\n" + "🚀" * 249 + "x")
+    assert not notifier.fits("\n" + "🚀" * 250)
+    # The first line is the question of an ask_user card.
+    assert notifier.fits("🚀" * 120 + "\nx")
+    assert not notifier.fits("🚀" * 120 + "x\nx")
     with (
         patch("asyncio.timeout", wraps=asyncio.timeout) as deadline,
         patch("httpx.AsyncClient") as client,

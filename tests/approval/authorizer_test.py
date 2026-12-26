@@ -897,6 +897,29 @@ async def matrix(root):
         for label, fields in (("card of 501 units refused at open", sized(501)),
                               ("emoji counts as two units (500 code points, 501 units)", sized(501, "😀"))):  # fmt: skip
             report(label, await code(auth.open(1800, **fresh(fields))), "card_too_long")
+        # The first line becomes the ask_user question, which Rakazo limits to 240 characters.
+        def titled(length):
+            def text(request):
+                first, rest = card_text(request).split("\n", 1)
+                return first.ljust(length, "x") + "\n" + rest
+
+            return text
+
+        for length, expected in ((240, None), (241, "card_too_long")):
+            sent = len(chain.notified)
+            stored = auth.db.execute("SELECT count(*) FROM requests").fetchone()[0]
+            with patch("ztatement.authorizer.service.card_text", titled(length)):
+                got = None
+                try:
+                    await auth.open(1800, **fresh(sized(290)))
+                except Denied as error:
+                    got = error.code
+            new = auth.db.execute("SELECT count(*) FROM requests").fetchone()[0] - stored
+            report(
+                f"card whose question has {length} units: {expected or 'opened and sent'}",
+                (got, new, len(chain.notified) - sent),
+                (expected, *((0, 0) if expected else (1, 1))),
+            )
         # The interface's formula: 136 fixed units plus the five values as shown on the card.
         units = lambda text: len(text.encode("utf-16-le")) // 2
         shown = lambda t: (
