@@ -188,7 +188,10 @@ def project_choice(records, parent, reply):
     require(payload["messageId"] == parent and payload["role"] == "bot")
     require(payload["blocks"] == row["blocks"])
     blocks = [{"kind": "text", "text": text}]
-    created = created | {"payload": created["payload"] | {"blocks": blocks}}
+    # Rakazo gives a question's event no message seq, unlike an ordinary post's.
+    seq = {"seq": row["seq"]}
+    require(created["payload"].get("seq", row["seq"]) == row["seq"])
+    created = created | {"payload": created["payload"] | seq | {"blocks": blocks}}
     return {
         parent: (row | {"blocks": blocks}, [created]),
         reply: (

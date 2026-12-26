@@ -158,6 +158,10 @@ def role_server(authorizer, tools, codes):
                 code = error.code if isinstance(error, Denied) else "unavailable"
             elif isinstance(error, Denied) and error.code in CARD_REASONS:
                 code = error.code
+            if code == "DENIED":
+                # The refusing step for the operator; a Denied reason is fixed text without values.
+                step = error if isinstance(error, Denied) else type(error).__name__
+                print(f"card bot {name!r} denied: {step}", file=sys.stderr, flush=True)
             return types.CallToolResult(
                 isError=True, content=[types.TextContent(type="text", text=code)]
             )

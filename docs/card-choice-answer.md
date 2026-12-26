@@ -45,7 +45,7 @@ A pick is accepted only when all of these hold. They are checked again at `decis
 
 1. The card is a root message of the designated bot in the bound thread and request window. Its only block is an `ask` block with the authorizer's exact text as detail and that text's first line as question.
 2. It was asked with exactly the two options above. Rakazo numbers options by position, so this stops a bot from swapping the labels.
-3. The card has one created event and one updated event. The update changes only `status` and `answer`, and equals the stored card.
+3. The card has one created event and one updated event. The update changes only `status` and `answer`, and equals the stored card. Rakazo gives a question's created event no message `seq`; one that is there must match the card.
 4. `answer` is one of the two option ids. Typed, spoken, expired, dismissed and multiple answers are refused.
 5. The run belongs to the bound account.
 
@@ -61,7 +61,7 @@ The card bot now gets a reason instead of `DENIED` for the state of its own requ
 | `not_open` | The request was already decided. |
 | `card_changed` | The submitted text is not the request's card text. |
 
-Every other failure still reads `DENIED`.
+Every other failure still reads `DENIED`. For those, the authorizer logs the step that refused, and the card source logs the place in its code. Neither logs message content.
 
 ## Risks
 

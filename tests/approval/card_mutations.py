@@ -288,6 +288,20 @@ MUTANTS = [
         NODE,
     ),
     (
+        "picked option: the event names no other message seq",
+        "ztatement/adapters/rakazo/committed_source.py",
+        'require(created["payload"].get("seq", row["seq"]) == row["seq"])',
+        "",
+        NODE,
+    ),
+    (
+        "picked option: an event without a message seq",
+        "ztatement/adapters/rakazo/committed_source.py",
+        'created["payload"].get("seq", row["seq"])',
+        'created["payload"]["seq"]',
+        NODE,
+    ),
+    (
         'picked option: nothing else changed',
         "ztatement/adapters/rakazo/committed_source.py",
         'require(answered == asked | {"status": "answered", "answer": option})',
