@@ -10,6 +10,7 @@ verifier subprocess and the HTTPS MCP edge with two roles.
 import asyncio
 import itertools
 import json
+import re
 import socket
 import sqlite3
 import ssl
@@ -17,9 +18,10 @@ import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, redirect_stderr
 from datetime import UTC, datetime
 from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 from secrets import token_hex, token_urlsafe
 from tempfile import TemporaryDirectory
@@ -178,6 +180,8 @@ class World:
         answered = [asked | {"status": "answered", "answer": option}]
         entry["message"]["blocks"] = answered
         created["payload"]["blocks"] = [asked]
+        # Rakazo gives a question's event no message seq, unlike an ordinary post's.
+        del created["payload"]["seq"]
         event = created | {
             "id": f"event-{mid}",
             "type": "thread.message.updated",
@@ -1507,7 +1511,15 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
         )
         if change == "edit":
             world.edit(f"msg-{n}")
-        assert await call(zozo, "submit", False, request=rid, card=text) == "DENIED"
+        with redirect_stderr(StringIO()) as log:
+            assert await call(zozo, "submit", False, request=rid, card=text) == "DENIED"
+        # The operator sees which step and check refused, and nothing of the card or the reply.
+        log = log.getvalue()
+        step = {"edit": "source refused", "api": "signer refused"}[change]
+        assert f"card bot 'submit' denied: {step}\n" in log
+        place = r"relay refused: \w+ at (?!statements)\w+\.py:\d+ in \w+\n"
+        assert bool(re.search(place, log)) == (change == "edit"), log
+        assert rid not in log and "核准" not in log
         assert (await call(zloop, "decision", request=rid, **fields))[
             "decision"
         ] == "pending"

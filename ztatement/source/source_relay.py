@@ -5,6 +5,7 @@ import json
 import os
 import ssl
 import sys
+import traceback
 from hashlib import sha256
 from pathlib import Path
 
@@ -57,7 +58,15 @@ async def respond(reader, writer, config, source):
                 reply = await exchange(config, query)
             writer.write(json.dumps(reply).encode() + b"\n")
             await writer.drain()
-    except Exception:  # noqa: BLE001 - fail closed without logging message contents
+    except Exception as error:  # noqa: BLE001 - fail closed without logging message contents
+        # The failing check's place in the code, never its values.
+        frames = traceback.extract_tb(error.__traceback__)
+        at = [f for f in frames if f.name != "require"][-1]
+        print(
+            f"relay refused: {type(error).__name__} at {Path(at.filename).name}:{at.lineno} in {at.name}",
+            file=sys.stderr,
+            flush=True,
+        )
         return
     finally:
         writer.close()

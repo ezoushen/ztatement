@@ -387,13 +387,14 @@ try {
   });
   const plain = card.blocks[0];
   let asked = question("pending"), answered = question("answered", { answer: "choice-1" });
-  let shown = null, extra = [], runUser = scope.subject, said = 0, order = 7;
+  let stamp = {}, shown = null, extra = [], runUser = scope.subject, said = 0, order = 7;
   const pickedAt = new Date(card.createdAt.getTime() + 20_000);
   Object.assign(card, { runId: "run-1" });
   asking = () => ({
     history: [
       { id: "event-1", seq: 5, type: "thread.message.created", createdAt: card.createdAt,
-        payload: { messageId: card.id, seq: 3, role: "bot", blocks: [asked] } },
+        // Rakazo gives a question's event no message seq, unlike an ordinary post's.
+        payload: { messageId: card.id, role: "bot", blocks: [asked], ...stamp } },
       ...(answered ? [{ id: "event-2", seq: order, type: "thread.message.updated", createdAt: pickedAt,
         payload: { messageId: card.id, role: "bot", blocks: [shown ?? answered] } }] : []),
       ...extra,
@@ -435,6 +436,7 @@ try {
     "a second update": () => (extra = [{ id: "event-3", seq: 8, type: "thread.message.updated", createdAt: pickedAt, payload: { messageId: card.id, role: "bot", blocks: [good] } }]),
     "an update outside the thread's events": () => (order = 9),
     "a stored card that differs from its event": () => (shown = question("answered", { answer: "choice-2" })),
+    "an event for another message seq": () => (stamp = { seq: 4 }),
     "an unknown option": () => (answered = question("answered", { answer: "choice-3" })),
     "a typed answer": () => (answered = question("answered", { answer: "核准", answerMessageId: "m" })),
     "an answer that names its message": () => (answered = question("answered", { answer: "choice-1", answerMessageId: "m" })),
@@ -454,7 +456,7 @@ try {
     break_();
     assert.deepEqual(await pick(), { error: "UNAVAILABLE_OR_DENIED" }, name);
     assert.equal((await pick(live)).body.active, false, name);
-    [asked, answered, shown, extra, runUser, said, order] = [question("pending"), good, null, [], scope.subject, 0, 7];
+    [stamp, asked, answered, shown, extra, runUser, said, order] = [{}, question("pending"), good, null, [], scope.subject, 0, 7];
   }
   assert.equal((await pick(live)).body.active, true);
   answered = null;
