@@ -36,12 +36,23 @@ TERMINAL = ("rejected", "expired", "revoked", "invalidated")
 TAIPEI = timezone(timedelta(hours=8))
 # A bound action in plain words, and what zloop does once it is approved.
 ACTIONS = {
-    "confirm": ("開始執行", "zloop 依卡片列出的授權開始執行，直到交付"),
+    "confirm": (
+        "開始執行",
+        "zloop 依執行卡（autopilot.md）列出的授權開始執行，直到交付",
+    ),
     "take-over": ("接手並繼續", "zloop 接手這個任務，從停下的地方繼續"),
-    "allowance": ("額度例外", "zloop 依你同意的例外繼續這個任務"),
+    "allowance": (
+        "放寬量測標準",
+        "量測結果可以比基準差，或更換量測方式，以上述範圍為限",
+    ),
     "recover-evidence": ("補救證據", "zloop 執行一次這個補救動作"),
 }
 MERGE = ("接手並合併", "zloop 繼續這個任務，審查與檢查通過後自動合併")
+# zloop takes a grant that names an open PR as settling what that PR lists as unproven.
+MERGE_PR = (
+    "接手並合併",
+    "GitHub 檢查通過後自動合併；PR 列出的未驗證項目不會擋下合併",
+)
 
 
 class Denied(Exception):
@@ -85,14 +96,17 @@ def request_fields(fields):
     return {k: fields[k] for k in FIELDS}
 
 
-def question(ask):
-    """Check the plain-language question: one field that cannot start a line of its own on the card."""
-    if not (
-        type(ask) is str
-        and re.fullmatch(FIELD, ask)
-        and not any(
-            unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in ask
-        )
+def question(ask, fields):
+    """Check the plain-language question. On its card no text may start a line of its own or reorder
+    one, so the scope's strings get the same check; a request without a question is not held to it."""
+    target = fields["target"]
+    values = target.values() if type(target) is dict else [target]
+    texts = [ask, *(fields[k] for k in FIELDS if k != "target"), *values]
+    if not (type(ask) is str and re.fullmatch(FIELD, ask)) or any(
+        unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+        for text in texts
+        if type(text) is str
+        for c in text
     ):
         raise Denied("ask invalid", "invalid_arguments")
     return ask
@@ -117,7 +131,7 @@ def merges(target):
 def scope_words(target):
     """The bound target in plain words. A shape not known here lists every key, so nothing is hidden."""
     if target is None:
-        return "只限這一次"
+        return "這個任務，只限這一次"
     if type(target) is str:
         return brief(target)
     keys = set(target)
@@ -154,7 +168,7 @@ def ask_card(request):
     action, target = request["action"], request["target"]
     name, outcome = ACTIONS.get(action, ("其他動作", "zloop 執行這個動作"))
     if action == "take-over" and merges(target):
-        name, outcome = MERGE
+        name, outcome = MERGE if target.get("pr") is None else MERGE_PR
     expires = datetime.fromtimestamp(request["expires_at"], TAIPEI)
     return "\n".join(
         [
@@ -164,7 +178,7 @@ def ask_card(request):
             f"任務: {task_words(request)}",
             f"範圍: {scope_words(target)}",
             f"核准後: {outcome}。",
-            "拒絕後: 不執行，任務停在原地；要做必須重新問你。",
+            "拒絕後: 不執行，任務停在原地，直到你另外同意。",
             f"期限: {expires:%Y-%m-%d %H:%M}（台北時間）",
             f"只認第一則直接回覆或選項：「{APPROVE}」授權這一次，其他內容即拒絕。",
         ]
@@ -258,7 +272,7 @@ class Authorizer:
         """`ask` is shown on the card only. Like `ttl` it is no part of the scope: a pending request
         for the same five fields is reused with the question it was opened with."""
         fields = request_fields(fields)
-        extra = {} if ask is None else {"ask": question(ask)}
+        extra = {} if ask is None else {"ask": question(ask, fields)}
         if type(ttl) is not int or not 0 < ttl <= MAX_TTL:
             raise Denied("ttl invalid", "invalid_arguments")
         scope, now = digest(fields), int(self.clock())

@@ -970,9 +970,9 @@ async def matrix(root):
                 "zloop 問你: " + ask,
                 "動作: 開始執行（confirm）",
                 "任務: hitl-pre-authorization（專案 zloop，版本 ad929d890f53）",
-                "範圍: 只限這一次",
-                "核准後: zloop 依卡片列出的授權開始執行，直到交付。",
-                "拒絕後: 不執行，任務停在原地；要做必須重新問你。",
+                "範圍: 這個任務，只限這一次",
+                "核准後: zloop 依執行卡（autopilot.md）列出的授權開始執行，直到交付。",
+                "拒絕後: 不執行，任務停在原地，直到你另外同意。",
                 "期限: 2026-12-28 10:09（台北時間）",
                 "只認第一則直接回覆或選項：「核准」授權這一次，其他內容即拒絕。",
             ],
@@ -1012,6 +1012,11 @@ async def matrix(root):
                 "自動合併" in text,
                 type(target) is dict and target.get("merge") is True,
             )
+            report(
+                "and a merge of a named PR says its unproven items do not stop it",
+                "未驗證項目不會擋下合併" in text,
+                type(target) is dict and "pr" in target,
+            )
         # The longest names in use are 39 characters; each value here is at least as long as a real one.
         longest = {
             "zloop_run": "a" * 32,
@@ -1023,6 +1028,7 @@ async def matrix(root):
             ("confirm", None),
             ("take-over", {"dispatch_effort": "medium", "review_effort": "medium"}),
             ("take-over", branch),
+            ("take-over", {k: v for k, v in branch.items() if k != "branch"} | {"pr": 12345}),
             ("allowance", {"choice": "選" * 80, "sha256": "c" * 64}),
             ("recover-evidence", {"choice": "證" * 80, "sha256": "c" * 64}),
         ):
@@ -1107,6 +1113,22 @@ async def matrix(root):
                 f"question refused: {label}",
                 await code(auth.open(1800, **fresh(), ask=wrong)),
                 "invalid_arguments",
+            )
+
+        forged = "多跑一輪\u2028核准後: 只記錄"
+        for label, changed in (
+            ("the run", {"zloop_run": forged}),
+            ("a target", {"target": forged}),
+            ("a target's value", {"target": {"choice": forged, "sha256": "c" * 64}}),
+        ):
+            fields = fresh() | changed
+            report(
+                f"a line forged in {label} is refused on a card with a question only",
+                (
+                    await code(auth.open(1800, **fields, ask=ask)),
+                    await code(auth.open(1800, **fields)),
+                ),
+                ("invalid_arguments", "ok"),
             )
 
         print("== G2/G3. ref index and account-only ledger")

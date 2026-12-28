@@ -53,6 +53,8 @@ MUTANTS = [
     ("question keeps 40 characters", SERVICE, "MIN_ASK = 40", "MIN_ASK = 2"),
     ("merge scope only for known keys", SERVICE, "if merges(target) and keys in (", "if merges(target) or keys in ("),
     ("merge outcome", SERVICE, 'if action == "take-over" and merges(target):', "if False:"),
+    ("merge outcome of a named PR", SERVICE, 'MERGE if target.get("pr") is None else MERGE_PR', "MERGE"),
+    ("scope characters beside a question", SERVICE, "texts = [ask, *(fields[k] for k in FIELDS if k != \"target\"), *values]", "texts = [ask]"),
     ("question optional", "ztatement/authorizer/server.py", 'OPTIONAL = {"ask"}', "OPTIONAL = set()"),
     (
         "card deletion",
