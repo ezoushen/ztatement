@@ -6,7 +6,7 @@ Obtain the owner’s approval before provisioning pins, keys, tokens, certificat
 
 ## Flow
 
-1. The workflow gate calls `open` with `zloop_run`, `action`, `card`, `revision`, `target` and a TTL of at most 3600 s. The service stores the request and calls the bot's Rakazo inbound webhook with `{"event": "zloop-card", "request": "<id>"}`.
+1. The workflow gate calls `open` with `zloop_run`, `action`, `card`, `revision`, `target`, a TTL of at most 3600 s and, optionally, `ask`: the question the owner reads. The service stores the request and calls the bot's Rakazo inbound webhook with `{"event": "zloop-card", "request": "<id>"}`.
 2. The webhook starts the bot's card routine in the owner's direct thread with the bot. The routine calls `card(request)` and posts the text unchanged with Rakazo's `message_user` tool.
    - It must not post the card as its final reply. That event carries no `seq`, may add step blocks, and is refused.
    - `message_user` trims the text, redacts configured secret values, and cuts it past 500 UTF-16 units (`RAKAZO_MESSAGE_USER_MAX_CHARS`). So `open` refuses a request whose card would exceed 500 units.
@@ -62,7 +62,7 @@ Clients see one MCP endpoint: the receiver's `https://<receiver name>/mcp`. The 
 - **Card binding:** `replyTo` is the card id the source returned. `parentDigest` equals the digest of the card rebuilt from the service's own text, scope and bot, with the source's card id and time.
 - **Request window:** `issued_at <= card createdAt <= reply issued < expires_at`.
 - **300 s window:** the statement must still be inside its own window when the service records it. The request must not have expired.
-- **Card length:** `open` refuses a card longer than 500 UTF-16 units. The length is 136 plus the five shown values ([interface](authorizer-interface.md#d-fields)).
+- **Card length:** `open` refuses a card longer than 500 UTF-16 units. A question that does not fit is shortened and ends with `…`; scope values are never cut ([interface](authorizer-interface.md#d-fields)).
 - **Fields:** a `target` integer must lie within ±(2^53 − 1), the range RFC 8785 carries exactly. Outside it, `open` and `decision` answer `invalid_arguments` instead of failing at the digest.
 - **Endpoint:** POST only. `GET` would hold an idle event stream open, so it and `DELETE` return `405`. A zloop error is exactly one code; a bot error is `no_card`, `no_reply`, `expired`, `not_open`, `card_changed`, or `DENIED` for everything else.
 - **Decision:** zloop must send the same five fields, or the answer is `mismatch`. An approved request is re-checked before it is returned:
@@ -261,6 +261,7 @@ The source reads Rakazo rows with its own standing grant: purpose `card-authoriz
   - reuse, webhook retry and expiry at `open`
   - null and object targets, and every argument error
   - changed fields (`mismatch`), replay and restart
+  - a card with a question: its wording, its length at the longest values, and a refused changed copy
   - a changed, duplicated, early, late or unanswered card
   - a first reply from another account or from the bot, a refusal as the first reply, and a later `核准`
   - bot, API, foreign-account, quoted, edited and deleted replies

@@ -47,15 +47,15 @@ Any broken rule counts as unavailable, and nothing is sent. No credential, host 
 
 ## d. Fields
 
-`open` and `decision` both take the same five scope fields. All five are required. `target` may be `null`.
+`open` and `decision` both take the same five scope fields. All five are required. `target` may be `null`. `open` also takes `ttl` and the optional `ask`.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `zloop_run` | string | A managed run sends `state["run_id"]`; an unmanaged card sends its parent directory's name. The service only compares it exactly, so a gate must send the same value to `open` and `decision`. |
-| `action` | string | `confirm`, `phase-advance` or `take-over`. |
+| `action` | string | `confirm`, `take-over`, `allowance` or `recover-evidence`. |
 | `card` | string | The absolute card path, as zloop resolves it (`str(card.resolve())`). It is a path, not a hash. |
 | `revision` | string | `rev-NNNN` for a managed card. For an unmanaged card, zloop's view digest: the SHA-256, as 64 lowercase hex, of the card file's bytes exactly as zloop read them. The service only compares it exactly. |
-| `target` | null, string or object | `null`; a phase name; or a flat object such as `{"dispatch_effort": "high", "review_effort": "low"}`. |
+| `target` | null, string or object | `null`, a string, or a flat object such as `{"dispatch_effort": "high", "review_effort": "low"}`. |
 
 Rules:
 
@@ -66,17 +66,37 @@ Rules:
   - an integer from −(2^53 − 1) to 2^53 − 1. That is the range RFC 8785 carries exactly; anything outside it is `invalid_arguments`.
 - Objects are compared as RFC 8785 canonical JSON, so key order does not matter.
 - `ttl` (in `open` only) is an integer number of seconds from 1 to 3600. The service sets `expires_at = issued_at + ttl`. zloop sends 3600.
+- `ask` (in `open` only, optional) is the question the owner reads, in plain language: 1–256 characters in one line, with no control, format or line-separator characters. With `ask`, the scope's strings follow the same character rule, so no value can start a card line of its own. It is shown on the card and is not part of the scope. So `decision` does not take it, and `open` for the same five fields returns the pending request with the question it was opened with.
 - Times are integer Unix seconds (UTC), on the service's clock (section i).
-- **Card length.** The card the owner sees must fit in 500 UTF-16 code units; Rakazo cuts longer bot posts. The length is exactly `136 + u(action) + u(shown target) + u(zloop_run) + u(card) + u(revision)`.
+- **Card length.** The card the owner sees must fit in 500 UTF-16 code units; Rakazo cuts longer bot posts. With `ask`, the service shortens a question that does not fit, down to 40 characters, and ends it with `…`. It never cuts a scope value: if those alone are too long, `open` answers `card_too_long`. Without `ask`, the length is exactly `136 + u(action) + u(shown target) + u(zloop_run) + u(card) + u(revision)`.
   - `u` counts UTF-16 code units. The shown target is `-` for `null`, the string itself, or the object's RFC 8785 JSON text.
   - The 136 covers the fixed text, the 32-hex id and the 20-character expiry, for any expiry before the year 10000.
   - A client may check this in advance. The service's `card_too_long` decides. The 136 changes only with a new version of this document.
 
-The card the owner sees in Rakazo:
+The card the owner sees in Rakazo when `open` carries `ask`:
 
 ```
 zloop 授權請求 5f0c2a9e8b7d4c13a6e1f0b2c3d4e5f6
-動作: phase-advance
+zloop 問你: 要讓 zloop 接手並繼續這個任務，完成後自動合併嗎？目標：讓授權卡片看得懂
+動作: 接手並合併（take-over）
+任務: clear-cards（專案 demo，版本 rev-0007）
+範圍: 把 owner/demo 的 PR #7 合併到 main
+核准後: GitHub 檢查通過後自動合併；PR 列出的未驗證項目不會擋下合併。
+拒絕後: 不執行，任務停在原地，直到你另外同意。
+期限: 2026-12-18 13:00（台北時間）
+只認第一則直接回覆或選項：「核准」授權這一次，其他內容即拒絕。
+```
+
+- Only the `zloop 問你` line is the client's wording. The service words every other line from the scope fields, so a question cannot change what the card says is approved.
+- The task and project come from a `card` path of the form `<project>/.scratch/<task>/<file>`. For any other path the card shows `zloop_run` and the whole path.
+- Hex values of 32 to 64 characters show their first 12. `decision` still compares the full values.
+- An action the service does not know shows as `其他動作` with its name. A `target` shape it does not know lists every key.
+
+Without `ask`, as an older client sends it, the card keeps its earlier form:
+
+```
+zloop 授權請求 5f0c2a9e8b7d4c13a6e1f0b2c3d4e5f6
+動作: take-over
 目標: {"dispatch_effort":"high","review_effort":"low"}
 zloop run: run-20261218-01
 卡片: /work/zloop/runs/run-20261218-01/card.md
@@ -93,12 +113,13 @@ A successful tool result is one text content holding JSON. A failed one has `isE
 
 ### `open`
 
-Arguments: the five fields and `ttl`.
+Arguments: the five fields, `ttl` and optionally `ask`. A service from before `ask` answers `invalid_arguments` to it, so upgrade the service before the client.
 
 ```json
-{"zloop_run": "run-20261218-01", "action": "phase-advance",
+{"zloop_run": "run-20261218-01", "action": "take-over",
  "card": "/work/zloop/runs/run-20261218-01/card.md", "revision": "rev-0007",
- "target": {"dispatch_effort": "high", "review_effort": "low"}, "ttl": 3600}
+ "target": {"dispatch_effort": "high", "review_effort": "low"}, "ttl": 3600,
+ "ask": "要讓 zloop 接手並繼續這個任務嗎？"}
 ```
 
 Result:
@@ -173,7 +194,7 @@ A `consumed` result has the same five keys, with `"decision": "consumed"` and th
 | HTTP `401` | Missing or wrong bearer token, wrong `Host`, an `Origin` header, or a peer IP that does not match the pin. | Block without changing the request record. Retry only after the configuration is fixed. |
 | Tool error `invalid_arguments` | Missing, extra or badly typed argument, a field outside section d, or a tool outside the role. | Block; it is a client fault. Never resend the same arguments. |
 | Tool error `unknown_request` | The id is malformed, or this service has no such request (for example after its state was lost). | Mark the local record void and `open` a new request with the same fields on the next gate run. The old id can never be answered. |
-| Tool error `card_too_long` | `open` only: the card would exceed 500 UTF-16 units (section d), or its first line 240. | Block for these fields; the same fields always fail. Shorten a field and open again. |
+| Tool error `card_too_long` | `open` only: the card would exceed 500 UTF-16 units (section d), or its first line 240. | Block for these fields; the same fields always fail. Shorten a scope field and open again. |
 | Tool error `unavailable` | The re-check at `decision` could not finish (source relay, signer or a timeout), the authorizer behind the front could not be reached, or the server failed. It never approves. | Wait; retry later with the same id (`decision`) or the same fields (`open`). |
 | Tool error `denied` | Another refusal, such as two calls racing for the same request. | Same as `unavailable`. |
 | HTTP `400`, `404`, `405`, `406`, `413`, `415` | A client or protocol fault: bad JSON, unsupported protocol version, wrong path or method, wrong `Accept` or `Content-Type`, body too large. | Treat as unavailable and report it; retrying unchanged will not help. |
