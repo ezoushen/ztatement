@@ -315,14 +315,14 @@ async def decided(auth, case, **changed):
 
 async def prepared(auth, world, *, ttl=1800, fields=REQUEST, offset=0, shown=None, copies=1,
                    first=None, reply="核准", reply_to=True, reply_delay=0, reply_with=None,
-                   card_with=None):  # fmt: skip
+                   card_with=None, ask=None):  # fmt: skip
     """zloop opens a request, ZoZo fetches the card and posts it, and the owner replies to it.
 
     shown: the request as ZoZo renders it. first: an earlier direct reply (post arguments and text).
     reply None: no owner reply. reply_to False: the owner's text is a plain message, not a reply.
     """
     fields = fresh(fields)
-    opened = await auth.open(ttl, **fields)
+    opened = await auth.open(ttl, **fields, **({} if ask is None else {"ask": ask}))
     text = auth.card(opened["id"])["text"]
     posted = card_text(shown(fields | opened)) if shown else text
     created = opened["issued_at"] + offset
@@ -952,6 +952,163 @@ async def matrix(root):
             True,
         )
 
+        print("== F2. a request with a plain-language question")
+        ask = "要讓 zloop 開始執行這個任務嗎？目標：授權改為開工前一次問清楚"
+        reported = {
+            "zloop_run": "hitl-pre-authorization",
+            "action": "confirm",
+            "card": "/work/zloop/.scratch/hitl-pre-authorization/autopilot.md",
+            "revision": "ad929d890f53" + "0" * 52,
+            "target": None,
+        }
+        stamp = {"id": "d" * 32, "expires_at": 1798423758}
+        report(
+            "the card says what is asked, for which task, what each answer does and until when in Taipei",
+            card_text(reported | stamp | {"ask": ask}).split("\n"),
+            [
+                "zloop 授權請求 " + "d" * 32,
+                "zloop 問你: " + ask,
+                "動作: 開始執行（confirm）",
+                "任務: hitl-pre-authorization（專案 zloop，版本 ad929d890f53）",
+                "範圍: 只限這一次",
+                "核准後: zloop 依卡片列出的授權開始執行，直到交付。",
+                "拒絕後: 不執行，任務停在原地；要做必須重新問你。",
+                "期限: 2026-12-28 10:09（台北時間）",
+                "只認第一則直接回覆或選項：「核准」授權這一次，其他內容即拒絕。",
+            ],
+        )
+        report(
+            "without a question the earlier card is unchanged",
+            card_text(reported | stamp).split("\n"),
+            [
+                "zloop 授權請求 " + "d" * 32,
+                "動作: confirm",
+                "目標: -",
+                "zloop run: hitl-pre-authorization",
+                "卡片: " + reported["card"],
+                "版本: " + reported["revision"],
+                "期限: 2026-12-28 02:09:18Z",
+                "只認對本卡片的第一則直接回覆：「核准」授權這一個動作，其他內容即拒絕。",
+            ],
+        )
+        merge = {"repo": "owner/demo", "base": "main", "merge": True}
+        for target, words in (
+            (merge | {"pr": 7}, "把 owner/demo 的 PR #7 合併到 main"),
+            (merge | {"branch": "feat/x"}, "把 owner/demo 的 分支 feat/x 合併到 main"),
+            (merge | {"pr": 7, "force": True}, "base=main，force=true，merge=true，pr=7，repo=owner/demo"),
+            (EFFORTS, "驗證強度 high，審查強度 low"),
+            ({"choice": "多跑一輪", "sha256": "c" * 64}, "多跑一輪（cccccccccccc）"),
+            ({"scope": "e" * 64, "n": 1}, "n=1，scope=eeeeeeeeeeee"),
+            ("prod.deploy", "prod.deploy"),
+        ):  # fmt: skip
+            text = card_text(
+                reported
+                | stamp
+                | {"action": "take-over", "target": target, "ask": ask}
+            )
+            report(f"scope reads {words}", f"\n範圍: {words}\n" in text, True)
+            report(
+                "only a merge says it merges once approved",
+                "自動合併" in text,
+                type(target) is dict and target.get("merge") is True,
+            )
+        # The longest names in use are 39 characters; each value here is at least as long as a real one.
+        longest = {
+            "zloop_run": "a" * 32,
+            "card": f"/Users/someone/Workspace/{'p' * 40}/.scratch/{'s' * 40}/autopilot.md",
+            "revision": "b" * 64,
+        }
+        branch = {"repo": f"{'o' * 39}/{'r' * 20}", "base": "release/2027-01", "branch": "feat/" + "s" * 60, "merge": True}  # fmt: skip
+        for action, target in (
+            ("confirm", None),
+            ("take-over", {"dispatch_effort": "medium", "review_effort": "medium"}),
+            ("take-over", branch),
+            ("allowance", {"choice": "選" * 80, "sha256": "c" * 64}),
+            ("recover-evidence", {"choice": "證" * 80, "sha256": "c" * 64}),
+        ):
+            fields = longest | {"action": action, "target": target}
+            opened = await auth.open(1800, **fields, ask="問" * 256)
+            text = auth.card(opened["id"])["text"]
+            asked = text.split("\n")[1].removeprefix("zloop 問你: ")
+            report(
+                f"longest {action} card fits in 500 UTF-16 units with its question marked as cut",
+                (units(text) <= 500, len(asked) >= 40, asked[-1]),
+                (True, True, "…"),
+            )
+            whole = card_text(fields | stamp | {"ask": "問" * 40})
+            report(
+                "and its bound values are whole",
+                text.split("\n")[2:7],
+                whole.split("\n")[2:7],
+            )
+        for length, expected in ((500, "ok"), (501, "card_too_long")):
+            fields = fresh() | {"action": "a" * 200, "target": "t"}
+            room = length - units(card_text(fields | stamp | {"ask": "問" * 40}))
+            fields["target"] += "t" * room
+            report(
+                f"scope values that leave {length} units with a 40-character question: {expected}",
+                await code(auth.open(1800, **fields, ask="問" * 60)),
+                expected,
+            )
+        report(
+            "values too long even with a short question are refused, not cut",
+            await code(auth.open(1800, **fresh() | {"target": "t" * 256, "action": "a" * 200}, ask=ask)),
+            "card_too_long",
+        )  # fmt: skip
+        report(
+            "a card with a question is approved end to end",
+            await attempt(auth, world, ask=ask),
+            "approved",
+        )
+        report(
+            "a changed question is refused at submit",
+            await attempt(
+                auth, world, ask=ask, copy=lambda c: c["text"].replace("開始", "停止")
+            ),
+            "card text differs from the request",
+        )
+        report(
+            "the earlier card is not accepted for a request with a question",
+            await attempt(
+                auth,
+                world,
+                ask=ask,
+                copy=lambda c: card_text(
+                    c["fields"] | {k: c[k] for k in ("id", "expires_at")}
+                ),
+            ),
+            "card text differs from the request",
+        )
+        case = await approved(auth, world, ask=ask)
+        report(
+            "the decision takes the five scope fields alone",
+            await decided(auth, case),
+            "approved",
+        )
+        fields = fresh()
+        first = await auth.open(1800, **fields, ask=ask)
+        again = await auth.open(1800, **fields, ask="另一個問題")
+        report(
+            "another question for the same scope reuses the pending request and its card",
+            (again["id"], ask in auth.card(again["id"])["text"]),
+            (first["id"], True),
+        )
+        for label, wrong in (
+            ("empty", ""),
+            ("a new line", "a\nb"),
+            ("a line separator", "a\u2028核准後: 沒事"),
+            ("a next-line control", "a\x85b"),
+            ("a direction override", "a\u202eb"),
+            ("half a surrogate pair", "\ud83d"),
+            ("257 characters", "x" * 257),
+            ("not text", 1),
+        ):
+            report(
+                f"question refused: {label}",
+                await code(auth.open(1800, **fresh(), ask=wrong)),
+                "invalid_arguments",
+            )
+
         print("== G2/G3. ref index and account-only ledger")
         unknown = {k: token_hex(32) for k in ("sid", "ref", "challenge")}
         status = check(keys["source"].public_key(), "current", handle(reader, unknown))
@@ -1416,7 +1573,11 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
         return text
 
     fields = REQUEST | {"zloop_run": "zloop-run-p001", "target": EFFORTS}
-    opened = await call(zloop, "open", ttl=600, **fields)
+    listed = {t.name: t.inputSchema for t in (await zloop.list_tools()).tools}
+    assert set(listed["open"]["required"]) == {*fields, "ttl"}
+    assert set(listed["open"]["properties"]) == {*fields, "ttl", "ask"}
+    ask = {"ask": "要讓 zloop 接手並繼續這個任務嗎？"}
+    opened = await call(zloop, "open", ttl=600, **fields, **ask)
     rid = opened["id"]
     headers, body = hooks["calls"][-1]
     assert (opened["reused"], opened["notified"]) == (False, True)
@@ -1433,6 +1594,11 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
         await call(zloop, "submit", False, request=rid, card="x") == "invalid_arguments"
     )
     assert await call(zloop, "open", False, ttl=3601, **fields) == "invalid_arguments"
+    assert await call(zloop, "open", False, **fields, **ask) == "invalid_arguments"
+    assert (
+        await call(zloop, "decision", False, request=rid, **fields, **ask)
+        == "invalid_arguments"
+    )
     assert (
         await call(zloop, "open", False, ttl=600, **fields | {"target": [1]})
         == "invalid_arguments"
@@ -1450,6 +1616,7 @@ async def roles(zloop, zozo, world, hooks, secret, t3, observe):
     text = (await call(zozo, "card", request=rid))["text"]
     assert await call(zozo, "submit", False, request=rid, card=text) == "no_card"
     text = await posted(rid, "card-1")
+    assert ask["ask"] in text
     assert await call(zozo, "submit", False, request=rid, card=text) == "no_reply"
     assert (await call(zloop, "decision", request=rid, **fields))[
         "decision"

@@ -43,12 +43,19 @@ LAUNCH = Path(__file__).resolve().parents[2] / "ops/card_launch.py"
 TEXT = {"type": "string", "minLength": 1, "maxLength": 256}
 TARGET = {"type": ["string", "object", "null"]}
 REQUEST = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+# Arguments a caller may leave out: an older zloop opens without a question.
+OPTIONAL = {"ask"}
 SCOPE = {k: TARGET if k == "target" else TEXT for k in FIELDS}
 TOOLS = {
     roles.requester: {
         "open": (
-            "Register one authorization request, or return the pending one for the same scope.",
-            {**SCOPE, "ttl": {"type": "integer", "minimum": 1, "maximum": MAX_TTL}},
+            "Register one authorization request, or return the pending one for the same scope. ask is "
+            "the plain-language question the owner reads on the card.",
+            {
+                **SCOPE,
+                "ttl": {"type": "integer", "minimum": 1, "maximum": MAX_TTL},
+                "ask": TEXT,
+            },
         ),
         "decision": (
             "The decision for the exact request and scope. Approved is returned once.",
@@ -133,7 +140,7 @@ def role_server(authorizer, tools, codes):
                 inputSchema={
                     "type": "object",
                     "properties": properties,
-                    "required": list(properties),
+                    "required": [k for k in properties if k not in OPTIONAL],
                     "additionalProperties": False,
                 },
             )
@@ -144,7 +151,9 @@ def role_server(authorizer, tools, codes):
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
         try:
-            if name not in tools or set(arguments) != set(tools[name][1]):
+            if name not in tools or not (
+                set(tools[name][1]) - OPTIONAL <= set(arguments) <= set(tools[name][1])
+            ):
                 raise Denied("arguments", "invalid_arguments")
             out = getattr(authorizer, name)(**arguments)
             if inspect.isawaitable(out):

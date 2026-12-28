@@ -13,7 +13,8 @@ import re
 import secrets
 import sqlite3
 import time
-from datetime import UTC, datetime
+import unicodedata
+from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
 
 import rfc8785
@@ -24,6 +25,7 @@ from ztatement.statements import check, digest, reference
 APPROVE = "核准"
 FIELDS = ("zloop_run", "action", "card", "revision", "target")
 MAX_TTL = 3600
+MIN_ASK = 40
 CHAIN_SECONDS = 60
 DECISION_SECONDS = 15
 ID = "[A-Za-z0-9_-]{1,192}"
@@ -31,6 +33,15 @@ FIELD = "[^\x00-\x1f\x7f]{1,256}"
 KEY = "[A-Za-z0-9_-]{1,64}"
 SAFE_INTEGER = 2**53 - 1
 TERMINAL = ("rejected", "expired", "revoked", "invalidated")
+TAIPEI = timezone(timedelta(hours=8))
+# A bound action in plain words, and what zloop does once it is approved.
+ACTIONS = {
+    "confirm": ("開始執行", "zloop 依卡片列出的授權開始執行，直到交付"),
+    "take-over": ("接手並繼續", "zloop 接手這個任務，從停下的地方繼續"),
+    "allowance": ("額度例外", "zloop 依你同意的例外繼續這個任務"),
+    "recover-evidence": ("補救證據", "zloop 執行一次這個補救動作"),
+}
+MERGE = ("接手並合併", "zloop 繼續這個任務，審查與檢查通過後自動合併")
 
 
 class Denied(Exception):
@@ -74,14 +85,99 @@ def request_fields(fields):
     return {k: fields[k] for k in FIELDS}
 
 
+def question(ask):
+    """Check the plain-language question: one field that cannot start a line of its own on the card."""
+    if not (
+        type(ask) is str
+        and re.fullmatch(FIELD, ask)
+        and not any(
+            unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in ask
+        )
+    ):
+        raise Denied("ask invalid", "invalid_arguments")
+    return ask
+
+
 def shown(value):
     if value is None:
         return "-"
     return value if type(value) is str else rfc8785.dumps(value).decode()
 
 
+def brief(value):
+    """A value as the owner reads it: a long hex digest or id by its first 12 characters."""
+    text = shown(value)
+    return text[:12] if re.fullmatch("[0-9a-f]{32,64}", text) else text
+
+
+def merges(target):
+    return type(target) is dict and target.get("merge") is True
+
+
+def scope_words(target):
+    """The bound target in plain words. A shape not known here lists every key, so nothing is hidden."""
+    if target is None:
+        return "只限這一次"
+    if type(target) is str:
+        return brief(target)
+    keys = set(target)
+    if merges(target) and keys in (
+        {"repo", "base", "pr", "merge"},
+        {"repo", "base", "branch", "merge"},
+    ):
+        source = (
+            f"PR #{shown(target['pr'])}"
+            if "pr" in keys
+            else f"分支 {shown(target['branch'])}"
+        )
+        return f"把 {shown(target['repo'])} 的 {source} 合併到 {shown(target['base'])}"
+    if keys == {"dispatch_effort", "review_effort"}:
+        return (
+            f"驗證強度 {shown(target['dispatch_effort'])}，"
+            f"審查強度 {shown(target['review_effort'])}"
+        )
+    if keys == {"choice", "sha256"}:
+        return f"{shown(target['choice'])}（{brief(target['sha256'])}）"
+    return "，".join(f"{k}={brief(v)}" for k, v in sorted(target.items()))
+
+
+def task_words(request):
+    """The task and its project, from zloop's card path `<project>/.scratch/<task>/autopilot.md`."""
+    path = re.fullmatch(r"(?:.*/)?([^/]+)/\.scratch/([^/]+)/[^/]+", request["card"])
+    project, task = path.groups() if path else (request["card"], request["zloop_run"])
+    return f"{task}（專案 {project}，版本 {brief(request['revision'])}）"
+
+
+def ask_card(request):
+    """The card of a request with a question. Only that line is the caller's own wording: the action,
+    scope and outcome are worded here from the bound fields, so the question cannot restate them."""
+    action, target = request["action"], request["target"]
+    name, outcome = ACTIONS.get(action, ("其他動作", "zloop 執行這個動作"))
+    if action == "take-over" and merges(target):
+        name, outcome = MERGE
+    expires = datetime.fromtimestamp(request["expires_at"], TAIPEI)
+    return "\n".join(
+        [
+            f"zloop 授權請求 {request['id']}",
+            f"zloop 問你: {request['ask']}",
+            f"動作: {name}（{action}）",
+            f"任務: {task_words(request)}",
+            f"範圍: {scope_words(target)}",
+            f"核准後: {outcome}。",
+            "拒絕後: 不執行，任務停在原地；要做必須重新問你。",
+            f"期限: {expires:%Y-%m-%d %H:%M}（台北時間）",
+            f"只認第一則直接回覆或選項：「{APPROVE}」授權這一次，其他內容即拒絕。",
+        ]
+    )
+
+
 def card_text(request):
-    """The first line carries the id: a UI reply quotes only the first line to the bot's next run."""
+    """The first line carries the id: a UI reply quotes only the first line to the bot's next run.
+
+    A request without a question keeps the earlier card unchanged: one posted before an upgrade must
+    still equal its text."""
+    if "ask" in request:
+        return ask_card(request)
     expires = datetime.fromtimestamp(request["expires_at"], UTC).strftime(
         "%Y-%m-%d %H:%M:%SZ"
     )
@@ -158,8 +254,11 @@ class Authorizer:
         return True
 
     # zloop: direct, never through a model
-    async def open(self, ttl, **fields):
+    async def open(self, ttl, ask=None, **fields):
+        """`ask` is shown on the card only. Like `ttl` it is no part of the scope: a pending request
+        for the same five fields is reused with the question it was opened with."""
         fields = request_fields(fields)
+        extra = {} if ask is None else {"ask": question(ask)}
         if type(ttl) is not int or not 0 < ttl <= MAX_TTL:
             raise Denied("ttl invalid", "invalid_arguments")
         scope, now = digest(fields), int(self.clock())
@@ -183,8 +282,17 @@ class Authorizer:
                 "notified": bool(notified),
             }
         request = dict(
-            fields, id=secrets.token_hex(16), issued_at=now, expires_at=now + ttl
+            fields,
+            id=secrets.token_hex(16),
+            issued_at=now,
+            expires_at=now + ttl,
+            **extra,
         )
+        # Only the question gives way to the card's limit, visibly; a bound value is never cut.
+        while len(request.get("ask", "")) > MIN_ASK and not self.cards.fits(
+            card_text(request)
+        ):
+            request["ask"] = request["ask"].removesuffix("…")[:-1] + "…"
         if not self.cards.fits(card_text(request)):
             raise Denied("card text too long", "card_too_long")
         self.db.execute(
