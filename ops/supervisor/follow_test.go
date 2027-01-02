@@ -409,24 +409,51 @@ func TestCanaryFailureIsTriedAgain(t *testing.T) {
 		"hangs after match": func(a *answers) { a.Canary, a.CanaryLife = "match\n", "20s" },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t, "space", true)
 			f.answer(change)
 			var out syncBuffer
 			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan int)
-			began := time.Now()
-			go func() { done <- serve(ctx, f.host(&out), "space") }()
-			// Two runs on the same image, each well under the 20 s a hanging canary would take.
-			for len(f.runs(canaryName)) < 3 {
-				if time.Since(began) > 15*time.Second {
-					t.Fatalf("canary ran %d times", len(f.runs(canaryName)))
+			done := make(chan int, 1)
+			stopped := make(chan struct{})
+			h := f.host(&out)
+			// Hold the third retry backoff so the stopped status written before h.Sleep is
+			// observed deterministically instead of racing the fake's 1 ms sleep against polling.
+			sleeps := 0
+			h.Sleep = func(ctx context.Context, d time.Duration) error {
+				if d == 15*time.Second {
+					sleeps++
+					if sleeps == 3 {
+						close(stopped)
+						<-ctx.Done()
+						return ctx.Err()
+					}
 				}
-				time.Sleep(20 * time.Millisecond)
+				return sleep(ctx, time.Millisecond)
 			}
-			st := f.waitStatus(t, "space", func(m map[string]any) bool { return m["reason"] == "canary unavailable" })
-			cancel()
-			<-done
-			if st["state"] != "stopped" || len(f.runs(spaceOrigin.Name)) != 0 {
+			go func() { done <- serve(ctx, h, "space") }()
+			finished := false
+			stop := func() {
+				if !finished {
+					finished = true
+					cancel()
+					<-done
+				}
+			}
+			defer stop()
+			// Three runs on the same image, each well under the 20 s a hanging canary would take.
+			select {
+			case <-stopped:
+			case <-time.After(15 * time.Second):
+				stop()
+				t.Fatalf("canary ran %d times; last status %v", len(f.runs(canaryName)), f.statusOf("space"))
+			}
+			st := f.statusOf("space")
+			stop()
+			if n := len(f.runs(canaryName)); n != 3 {
+				t.Fatalf("canary ran %d times", n)
+			}
+			if st == nil || st["state"] != "stopped" || st["reason"] != "canary unavailable" || len(f.runs(spaceOrigin.Name)) != 0 {
 				t.Fatalf("status %v, provider runs %d", st, len(f.runs(spaceOrigin.Name)))
 			}
 			if _, err := os.Lstat(f.path(verified)); !os.IsNotExist(err) {
