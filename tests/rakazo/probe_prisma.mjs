@@ -1,4 +1,4 @@
-import { readFileSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, mkdirSync, writeFileSync, unlinkSync, realpathSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { createConnection } from "node:net";
 import { promisify } from "node:util";
@@ -14,6 +14,140 @@ import { matchReference } from "../../adapters/rakazo/reference_check.mjs";
 import { cardAuthorize } from "../../adapters/rakazo/card_origin.mjs";
 import { startProvider, createCardProvider } from "../../adapters/rakazo/rakazo_provider.mjs";
 
+export function assertSealedRows(rows, expected, plaintexts) {
+  assert.equal(rows.length, expected, `expected ${expected} sealed rows`);
+  assert.ok(
+    Array.isArray(plaintexts) &&
+      plaintexts.length > 0 &&
+      plaintexts.every((value) => typeof value === "string" && value.length > 0),
+    "non-empty plaintext markers required",
+  );
+  for (const row of rows) {
+    const sealedPayload = Boolean(
+      row?.payload && typeof row.payload === "object" && row.payload.$sealed,
+    );
+    const sealedBlocks =
+      Array.isArray(row?.blocks) &&
+      row.blocks.length > 0 &&
+      row.blocks.every(
+        (block) =>
+          Boolean(block && typeof block === "object" && block.$sealed) &&
+          block.text === undefined,
+      );
+    assert.ok(
+      sealedPayload && sealedBlocks,
+      "stored row is not sealed at rest",
+    );
+    const raw = JSON.stringify({ blocks: row.blocks, payload: row.payload });
+    assert.ok(
+      plaintexts.every((value) => !raw.includes(value)),
+      "stored row leaked plaintext at rest",
+    );
+  }
+}
+
+// Verify both synthetic DM message/event rows seal blocks and payload at rest
+// (matching the group fixture check; Rakazo does not encrypt messages.replyQuote).
+export async function assertDmSealedAtRest(
+  admin,
+  { threadId, cardId = "card", cardSeq = 1, replySeq, plaintexts },
+) {
+  assert.ok(
+    Number.isSafeInteger(cardSeq) &&
+      Number.isSafeInteger(replySeq) &&
+      cardSeq !== replySeq,
+    "distinct DM card and reply sequence numbers required",
+  );
+  const { rows } = await admin.query(
+    'SELECT m.id, m.blocks, e.payload FROM messages m INNER JOIN events e ON e."threadId" = m."threadId" AND e.seq = m.seq WHERE m."threadId" = $1 AND m.seq IN ($2, $3)',
+    [threadId, cardSeq, replySeq],
+  );
+  assertSealedRows(rows, 2, plaintexts);
+  assert.ok(
+    rows.some((row) => row.id === cardId) &&
+      rows.some(
+        (row) => typeof row.id === "string" && row.id.length > 0 && row.id !== cardId,
+      ),
+    "expected both synthetic DM card and reply rows",
+  );
+}
+
+export async function runColdDmCardProbe({
+  admin,
+  write,
+  runAsTenant,
+  sendThreadMessage,
+  deps,
+  actor,
+  connect,
+  readerUrl,
+  provider,
+  folder,
+  scope = { space: "s", subject: "person", bot: "b", thread: "direct", group: null },
+  cardText = "fixture card",
+  replyText = "核准",
+}) {
+  const threadId = scope.thread;
+  await write(async (tx) => {
+    const blocks = [{ kind: "text", text: cardText }];
+    await tx.message.create({
+      data: { id: "card", threadId, seq: 1, role: "bot", botId: "b", blocks },
+    });
+    await tx.event.create({
+      data: {
+        spaceId: "s", threadId, botId: "b", seq: 1, type: "thread.message.created",
+        payload: { messageId: "card", role: "bot", seq: 1, blocks },
+      },
+    });
+    await tx.thread.update({
+      where: { id: threadId }, data: { nextEventSeq: 2, nextMessageSeq: 2 },
+    });
+  });
+  const chat = { kind: "bot", threadId, botId: "b", bot: { thread: { memberUserId: "person" } } };
+  const { seq: replySeq } = await runAsTenant(actor, () => sendThreadMessage(deps, actor, chat, {
+    text: replyText, replyToMessageId: "card", clientNonce: "54ce24bd-7208-42ce-a02b-ed7fbce2fcb8",
+  }));
+  await assertDmSealedAtRest(admin, {
+    threadId,
+    cardId: "card",
+    cardSeq: 1,
+    replySeq,
+    plaintexts: [cardText, replyText],
+  });
+  const cold = connect(readerUrl, provider);
+  const authorize = cardAuthorize({
+    grant: { space: "s", subject: "person", reader: "fixture_reader" }, check() {},
+  }, scope);
+  const path = folder + "/card.sock";
+  const mask = process.umask(0o077);
+  let server;
+  try {
+    server = await runAsTenant(actor, () =>
+      startProvider(path, scope, cold, authorize, createCardProvider),
+    );
+  } finally {
+    process.umask(mask);
+  }
+  try {
+    const before = Math.floor(Date.now() / 1000) + 60;
+    const digest = createHash("sha256").update(cardText).digest("hex");
+    const challenge = randomBytes(32).toString("hex");
+    const socket = createConnection(path);
+    socket.write(JSON.stringify({
+      scope, mode: "lookup", challenge, locator: { digest, after: before - 600, before },
+    }) + "\n");
+    let raw = "";
+    for await (const chunk of socket) raw += chunk;
+    assert(raw, "cold DM lookup returned no records");
+    const found = JSON.parse(raw);
+    assert.equal(found.challenge, challenge);
+    assert.deepEqual(found.records.map(r => r.message.blocks[0].text), [cardText, replyText]);
+  } finally {
+    server.close();
+  }
+}
+
+async function runPinnedProbe() {
 const [db, addr, python] = process.argv.slice(2);
 assert(/^127\.0\.0\.1:[0-9]+$/.test(addr));
 const { Client } = createRequire(db + "/package.json")("pg");
@@ -526,55 +660,18 @@ try {
   }
   console.log("PASS pinned Rakazo private member and shared Bot send, encrypted projection, cutoff and original grant denial");
   // Use the real Prisma validator and an empty reader key ring for a DM.
-  const scope = { space: "s", subject: "person", bot: "b", thread: "direct", group: null };
-  const cardText = "fixture card";
-  const threadId = scope.thread;
-  await write(async (tx) => {
-    const blocks = [{ kind: "text", text: cardText }];
-    await tx.message.create({
-      data: { id: "card", threadId, seq: 1, role: "bot", botId: "b", blocks },
-    });
-    await tx.event.create({
-      data: {
-        spaceId: "s", threadId, botId: "b", seq: 1, type: "thread.message.created",
-        payload: { messageId: "card", role: "bot", seq: 1, blocks },
-      },
-    });
-    await tx.thread.update({
-      where: { id: threadId }, data: { nextEventSeq: 2, nextMessageSeq: 2 },
-    });
+  await runColdDmCardProbe({
+    admin,
+    write,
+    runAsTenant,
+    sendThreadMessage,
+    deps,
+    actor,
+    connect,
+    readerUrl: url("fixture_reader", pwd),
+    provider,
+    folder,
   });
-  const chat = { kind: "bot", threadId, botId: "b", bot: { thread: { memberUserId: "person" } } };
-  await runAsTenant(actor, () => sendThreadMessage(deps, actor, chat, {
-    text: "核准", replyToMessageId: "card", clientNonce: "54ce24bd-7208-42ce-a02b-ed7fbce2fcb8",
-  }));
-  const cold = connect(url("fixture_reader", pwd), provider);
-  const authorize = cardAuthorize({
-    grant: { space: "s", subject: "person", reader: "fixture_reader" }, check() {},
-  }, scope);
-  const path = folder + "/card.sock";
-  const mask = process.umask(0o077);
-  const server = await runAsTenant(actor, () =>
-    startProvider(path, scope, cold, authorize, createCardProvider),
-  );
-  process.umask(mask);
-  try {
-    const before = Math.floor(Date.now() / 1000) + 60;
-    const digest = createHash("sha256").update(cardText).digest("hex");
-    const challenge = randomBytes(32).toString("hex");
-    const socket = createConnection(path);
-    socket.write(JSON.stringify({
-      scope, mode: "lookup", challenge, locator: { digest, after: before - 600, before },
-    }) + "\n");
-    let raw = "";
-    for await (const chunk of socket) raw += chunk;
-    assert(raw, "cold DM lookup returned no records");
-    const found = JSON.parse(raw);
-    assert.equal(found.challenge, challenge);
-    assert.deepEqual(found.records.map(r => r.message.blocks[0].text), [cardText, "核准"]);
-  } finally {
-    server.close();
-  }
   console.log("PASS cold encrypted DM card and first reply through restricted Prisma reader");
   await admin.query('UPDATE spaces SET "pausedAt"=now()');
   await assert.rejects(runAsTenant(actor, () => project(src, query)));
@@ -586,5 +683,18 @@ try {
   for (const client of clients) {
     await client.prisma.$disconnect();
     await client.pool.end();
+  }
+}
+}
+
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
+  if (process.argv.length === 2) {
+    const { runDmSealedFixture } = await import("./probe_prisma_dm_fixture.mjs");
+    await runDmSealedFixture({ runColdDmCardProbe });
+  } else {
+    await runPinnedProbe();
   }
 }
