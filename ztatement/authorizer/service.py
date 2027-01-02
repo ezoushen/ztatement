@@ -96,18 +96,56 @@ def request_fields(fields):
     return {k: fields[k] for k in FIELDS}
 
 
+def _bad_char(text, index):
+    """A character that can start or reorder a card line; ZWJ inside an emoji sequence is allowed."""
+    c = text[index]
+    if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp"):
+        return not (
+            c == "\u200d"
+            and 0 < index < len(text) - 1
+            and unicodedata.category(text[index - 1]) in ("So", "Mn", "Sk")
+            and unicodedata.category(text[index + 1]) == "So"
+        )
+    return False
+
+
+def _space_run(text):
+    return any(
+        unicodedata.category(a) == "Zs" and unicodedata.category(b) == "Zs"
+        for a, b in zip(text, text[1:])
+    )
+
+
+def _collapse_spaces(text):
+    out = []
+    for c in text:
+        if unicodedata.category(c) == "Zs":
+            if not out or out[-1] != " ":
+                out.append(" ")
+        else:
+            out.append(c)
+    return "".join(out).strip(" ")
+
+
 def question(ask, fields):
     """Check the plain-language question. On its card no text may start a line of its own or reorder
     one, so the scope's strings get the same check; a request without a question is not held to it."""
     target = fields["target"]
     values = target.values() if type(target) is dict else [target]
     texts = [ask, *(fields[k] for k in FIELDS if k != "target"), *values]
-    if not (type(ask) is str and re.fullmatch(FIELD, ask)) or any(
-        unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp")
-        for text in texts
-        if type(text) is str
-        for c in text
+    if (
+        not (type(ask) is str and re.fullmatch(FIELD, ask))
+        or any(
+            _bad_char(text, i)
+            for text in texts
+            if type(text) is str
+            for i in range(len(text))
+        )
+        or any(_space_run(text) for text in texts[1:] if type(text) is str)
     ):
+        raise Denied("ask invalid", "invalid_arguments")
+    ask = _collapse_spaces(ask)
+    if not ask:
         raise Denied("ask invalid", "invalid_arguments")
     return ask
 
@@ -129,11 +167,12 @@ def merges(target):
 
 
 def scope_words(target):
-    """The bound target in plain words. A shape not known here lists every key, so nothing is hidden."""
+    """The bound target in plain words. Unknown shapes and strings render as RFC 8785 JSON so nothing
+    is hidden or ambiguous."""
     if target is None:
         return "這個任務，只限這一次"
     if type(target) is str:
-        return brief(target)
+        return rfc8785.dumps(target).decode()
     keys = set(target)
     if merges(target) and keys in (
         {"repo", "base", "pr", "merge"},
@@ -145,19 +184,25 @@ def scope_words(target):
             else f"分支 {shown(target['branch'])}"
         )
         return f"把 {shown(target['repo'])} 的 {source} 合併到 {shown(target['base'])}"
-    if keys == {"dispatch_effort", "review_effort"}:
-        return (
-            f"驗證強度 {shown(target['dispatch_effort'])}，"
-            f"審查強度 {shown(target['review_effort'])}"
-        )
+    if keys <= {"dispatch_effort", "review_effort"} and all(
+        type(v) is str and "，" not in v for v in target.values()
+    ):
+        parts = []
+        if "dispatch_effort" in target:
+            parts.append(f"驗證強度 {shown(target['dispatch_effort'])}")
+        if "review_effort" in target:
+            parts.append(f"審查強度 {shown(target['review_effort'])}")
+        return "，".join(parts)
     if keys == {"choice", "sha256"}:
         return f"{shown(target['choice'])}（{brief(target['sha256'])}）"
-    return "，".join(f"{k}={brief(v)}" for k, v in sorted(target.items()))
+    return shown(target)
 
 
 def task_words(request):
     """The task and its project, from zloop's card path `<project>/.scratch/<task>/autopilot.md`."""
-    path = re.fullmatch(r"(?:.*/)?([^/]+)/\.scratch/([^/]+)/[^/]+", request["card"])
+    path = re.fullmatch(
+        r"(?:.*/)?([^/]+)/\.scratch/([^/]+)/autopilot\.md", request["card"]
+    )
     project, task = path.groups() if path else (request["card"], request["zloop_run"])
     return f"{task}（專案 {project}，版本 {brief(request['revision'])}）"
 
