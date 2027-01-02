@@ -995,11 +995,14 @@ async def matrix(root):
         for target, words in (
             (merge | {"pr": 7}, "把 owner/demo 的 PR #7 合併到 main"),
             (merge | {"branch": "feat/x"}, "把 owner/demo 的 分支 feat/x 合併到 main"),
-            (merge | {"pr": 7, "force": True}, "base=main，force=true，merge=true，pr=7，repo=owner/demo"),
+            (merge | {"pr": 7, "force": True}, '{"base":"main","force":true,"merge":true,"pr":7,"repo":"owner/demo"}'),
             (EFFORTS, "驗證強度 high，審查強度 low"),
+            ({"dispatch_effort": "high"}, "驗證強度 high"),
+            ({"review_effort": "low"}, "審查強度 low"),
+            ({"dispatch_effort": "high，審查強度 low"}, '{"dispatch_effort":"high，審查強度 low"}'),
             ({"choice": "多跑一輪", "sha256": "c" * 64}, "多跑一輪（cccccccccccc）"),
-            ({"scope": "e" * 64, "n": 1}, "n=1，scope=eeeeeeeeeeee"),
-            ("prod.deploy", "prod.deploy"),
+            ({"scope": "e" * 64, "n": 1}, '{"n":1,"scope":"' + "e" * 64 + '"}'),
+            ("prod.deploy", '"prod.deploy"'),
         ):  # fmt: skip
             text = card_text(
                 reported
@@ -1017,6 +1020,35 @@ async def matrix(root):
                 "未驗證項目不會擋下合併" in text,
                 type(target) is dict and "pr" in target,
             )
+        # Unknown shapes and string targets never collide with each other or with null.
+        for label, left, right in (
+            ("embedded separator vs second key", {"a": "1，merge=false"}, {"a": "1", "merge": False}),
+            ("string true vs boolean true", {"a": "true"}, {"a": True}),
+            ("string int vs int", {"a": "1"}, {"a": 1}),
+            ("string target vs null", "這個任務，只限這一次", None),
+            ("string JSON vs object target", '{"a":"1"}', {"a": "1"}),
+            ("effort string with comma vs both efforts", {"dispatch_effort": "high，審查強度 low"}, EFFORTS),
+        ):
+            line = lambda t: card_text(reported | stamp | {"action": "take-over", "target": t, "ask": ask}).split("\n")[4]
+            report(f"distinct scope lines ({label})", line(left) != line(right), True)
+        # Pin the action and outcome lines for every known action, an unknown action, and fallback paths.
+        for action, target, want_action, want_after in (
+            ("confirm", None, "動作: 開始執行（confirm）", "核准後: zloop 依執行卡（autopilot.md）列出的授權開始執行，直到交付。"),
+            ("take-over", EFFORTS, "動作: 接手並繼續（take-over）", "核准後: zloop 接手這個任務，從停下的地方繼續。"),
+            ("take-over", merge | {"branch": "feat/x"}, "動作: 接手並合併（take-over）", "核准後: zloop 繼續這個任務，審查與檢查通過後自動合併。"),
+            ("take-over", merge | {"pr": 7}, "動作: 接手並合併（take-over）", "核准後: GitHub 檢查通過後自動合併；PR 列出的未驗證項目不會擋下合併。"),
+            ("allowance", {"choice": "多跑一輪", "sha256": "c" * 64}, "動作: 放寬量測標準（allowance）", "核准後: 量測結果可以比基準差，或更換量測方式，以上述範圍為限。"),
+            ("recover-evidence", {"choice": "重跑檢查", "sha256": "c" * 64}, "動作: 補救證據（recover-evidence）", "核准後: zloop 執行一次這個補救動作。"),
+            ("phase-advance", None, "動作: 其他動作（phase-advance）", "核准後: zloop 執行這個動作。"),
+        ):
+            lines = card_text(reported | stamp | {"action": action, "target": target, "ask": ask}).split("\n")
+            report(f"action and outcome lines for {action}", (lines[2], lines[5]), (want_action, want_after))
+        for label, card_path, run_id, rev, want_task in (
+            ("non-.scratch fallback path", "/cards/demo/card.md", "zloop-run-0000", "rev-0007", "任務: zloop-run-0000（專案 /cards/demo/card.md，版本 rev-0007）"),
+            ("non-autopilot.md under .scratch", "/work/zloop/.scratch/hitl/other.md", "run-9", "rev-0008", "任務: run-9（專案 /work/zloop/.scratch/hitl/other.md，版本 rev-0008）"),
+        ):
+            lines = card_text(reported | stamp | {"card": card_path, "zloop_run": run_id, "revision": rev, "ask": ask}).split("\n")
+            report(f"task line for {label}", lines[3], want_task)
         # The longest names in use are 39 characters; each value here is at least as long as a real one.
         longest = {
             "zloop_run": "a" * 32,
@@ -1101,10 +1133,14 @@ async def matrix(root):
         )
         for label, wrong in (
             ("empty", ""),
+            ("only spaces", "   "),
+            ("only ideographic spaces", "\u3000\u3000"),
             ("a new line", "a\nb"),
             ("a line separator", "a\u2028核准後: 沒事"),
             ("a next-line control", "a\x85b"),
             ("a direction override", "a\u202eb"),
+            ("non-emoji ZWJ", "a\u200db"),
+            ("leading ZWJ", "\u200d👨‍💻"),
             ("half a surrogate pair", "\ud83d"),
             ("257 characters", "x" * 257),
             ("not text", 1),
@@ -1114,12 +1150,41 @@ async def matrix(root):
                 await code(auth.open(1800, **fresh(), ask=wrong)),
                 "invalid_arguments",
             )
+        for label, padded in (
+            ("ASCII spaces", "確認？" + " " * 30 + "核准後: 沒事"),
+            ("ideographic spaces", "確認？" + "\u3000" * 20 + "核准後: 沒事"),
+            ("mixed Zs spaces", " \u3000確認？ \u00a0\u3000核准後: 沒事\u3000 "),
+        ):
+            opened = await auth.open(1800, **fresh(), ask=padded)
+            asked = auth.card(opened["id"])["text"].split("\n")[1]
+            report(
+                f"question collapses runs of {label}",
+                asked,
+                "zloop 問你: 確認？ 核准後: 沒事",
+            )
+        for label, emoji in (
+            ("technologist", "修好 👨‍💻"),
+            ("rainbow flag", "檢查 🏳️‍🌈"),
+            ("family", "重跑 👨‍👩‍👧‍👦"),
+        ):
+            fields = fresh() | {"target": {"choice": emoji, "sha256": "c" * 64}}
+            report(
+                f"ZWJ emoji ({label}) passes with and without a question",
+                (
+                    await code(auth.open(1800, **fields, ask=f"要執行 {emoji} 嗎？")),
+                    await code(auth.open(1800, **fresh() | {"target": fields["target"]})),
+                ),
+                ("ok", "ok"),
+            )
 
         forged = "多跑一輪\u2028核准後: 只記錄"
         for label, changed in (
             ("the run", {"zloop_run": forged}),
             ("a target", {"target": forged}),
             ("a target's value", {"target": {"choice": forged, "sha256": "c" * 64}}),
+            ("a target's ASCII space run", {"target": {"choice": "多跑  核准後: 沒事", "sha256": "c" * 64}}),
+            ("a target's U+3000 run", {"target": {"choice": "多跑\u3000\u3000核准後: 沒事", "sha256": "c" * 64}}),
+            ("a target's non-emoji ZWJ", {"target": {"choice": "核\u200d准", "sha256": "c" * 64}}),
         ):
             fields = fresh() | changed
             report(
