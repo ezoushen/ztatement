@@ -49,11 +49,15 @@ let allowed = true,
   retained = true,
   gap = false, grant = null, edits = false,
   reads = 0;
+// Simulate a cold Rakazo thread context on every transaction. A scoped
+// Thread result populates it before encrypted Message blocks can be read.
+let threadContext;
 const tx = {
   thread: {
     async findFirst({where,select}) {
       assert.deepEqual(where,{id:scope.thread,spaceId:scope.space,groupId:scope.group});
       assert.deepEqual(select,{nextEventSeq:true});
+      threadContext = where.id;
       return {nextEventSeq:9};
     }
   },
@@ -70,6 +74,7 @@ const tx = {
       assert.equal(where.thread.groupId, scope.group);
       assert.equal(where.thread.group.members.some.botId, scope.bot);
       assert.ok(select.clientNonce && !select.toolHistory);
+      assert.equal(threadContext, where.threadId);
       reads++;
       return where.id === scope.reply
         ? {
@@ -116,6 +121,7 @@ const tx = {
 const client = {
   async $transaction(fn, opts) {
     assert.equal(opts.isolationLevel, "RepeatableRead");
+    threadContext = undefined;
     return fn(tx);
   },
 };
@@ -204,6 +210,7 @@ try {
   assert.equal(reads, 4);
   gap=true;
   assert.ok((await inspect()).error);
+  assert.ok((await inspect({}, "proofs")).error);
   gap=false;
   const nonce=message.clientNonce;
   message.clientNonce="api:"+nonce;
